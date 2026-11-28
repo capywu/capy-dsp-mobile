@@ -19,6 +19,7 @@ import android.bluetooth.le.ScanSettings;
 import android.content.ContentValues;
 import android.content.Intent;
 import android.content.pm.PackageManager;
+import android.location.LocationManager;
 import android.net.Uri;
 import android.os.Build;
 import android.os.Bundle;
@@ -53,6 +54,7 @@ import java.util.HashMap;
 import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
+import java.util.Set;
 import java.util.UUID;
 import java.util.concurrent.ExecutorService;
 import java.util.concurrent.Executors;
@@ -89,14 +91,16 @@ public class MainActivity extends Activity {
     private final ExecutorService writer = Executors.newSingleThreadExecutor();
     private final Semaphore writeDone = new Semaphore(0);
     private final Map<String, Uri> saved = new HashMap<>();
+    private BluetoothManager btm;
+    private int scanGen = 0;
 
     @SuppressLint("SetJavaScriptEnabled")
     @Override
     protected void onCreate(Bundle b) {
         super.onCreate(b);
         getWindow().addFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON);
-        BluetoothManager bm = (BluetoothManager) getSystemService(BLUETOOTH_SERVICE);
-        adapter = bm != null ? bm.getAdapter() : null;
+        btm = (BluetoothManager) getSystemService(BLUETOOTH_SERVICE);
+        adapter = btm != null ? btm.getAdapter() : null;
 
         WebView.setWebContentsDebuggingEnabled(true);
         web = new WebView(this);
@@ -147,7 +151,9 @@ public class MainActivity extends Activity {
         });
         setContentView(web);
         web.loadUrl("https://appassets.androidplatform.net/assets/www/index.html?mobile=1");
-        if (!hasBlePerms()) requestPermissions(perms(), REQ_PERM);
+        boolean all = true;
+        for (String x : perms()) if (checkSelfPermission(x) != PackageManager.PERMISSION_GRANTED) all = false;
+        if (!all) requestPermissions(perms(), REQ_PERM);
     }
 
     // ---------- 權限 ----------
@@ -156,9 +162,9 @@ public class MainActivity extends Activity {
         if (Build.VERSION.SDK_INT >= 31) {
             p.add(Manifest.permission.BLUETOOTH_SCAN);
             p.add(Manifest.permission.BLUETOOTH_CONNECT);
-        } else {
-            p.add(Manifest.permission.ACCESS_FINE_LOCATION);
         }
+        // 很多手機（小米、OPPO、華為…）沒有定位權限就搜尋不到藍牙裝置，所以每個版本都要
+        p.add(Manifest.permission.ACCESS_FINE_LOCATION);
         if (Build.VERSION.SDK_INT < 29) p.add(Manifest.permission.WRITE_EXTERNAL_STORAGE);
         p.add(Manifest.permission.RECORD_AUDIO);
         return p.toArray(new String[0]);
@@ -312,6 +318,33 @@ public class MainActivity extends Activity {
         }
     };
 
+    private boolean locationOn() {
+        try {
+            LocationManager lm = (LocationManager) getSystemService(LOCATION_SERVICE);
+            if (lm == null) return true;
+            if (Build.VERSION.SDK_INT >= 28) return lm.isLocationEnabled();
+            return lm.isProviderEnabled(LocationManager.GPS_PROVIDER) || lm.isProviderEnabled(LocationManager.NETWORK_PROVIDER);
+        } catch (Exception e) { return true; }
+    }
+
+    private void stopScanNow() {
+        if (scanner != null && scanCb != null) { try { scanner.stopScan(scanCb); } catch (Exception ignored) { } }
+        scanCb = null;
+    }
+
+    private void addDevice(BluetoothDevice d, String name, int rssi, boolean connected) {
+        try {
+            JSONObject o = new JSONObject();
+            String n = name;
+            if (n == null) { try { n = d.getName(); } catch (SecurityException ignored) { } }
+            o.put("address", d.getAddress());
+            o.put("name", n == null ? "" : n);
+            o.put("rssi", rssi);
+            o.put("connected", connected);
+            found.put(d.getAddress(), o);
+        } catch (Exception ignored) { }
+    }
+
     private void discover(BluetoothGatt g) {
         if (discovering) return;
         discovering = true;
@@ -348,6 +381,21 @@ public class MainActivity extends Activity {
         @JavascriptInterface
         public boolean enabled() { return adapter != null && adapter.isEnabled(); }
 
+        // 搜尋前的問題（藍牙沒開、沒權限、定位沒開），沒問題回傳空字串
+        @JavascriptInterface
+        public String scanIssue() {
+            if (adapter == null) return "這支手機沒有低功耗藍牙";
+            if (!adapter.isEnabled()) return "bt";
+            if (!hasBlePerms()) return "perm";
+            if (!locationOn()) return "location";
+            return "";
+        }
+
+        @JavascriptInterface
+        public void openLocationSettings() {
+            ui.post(() -> { try { startActivity(new Intent(android.provider.Settings.ACTION_LOCATION_SOURCE_SETTINGS)); } catch (Exception ignored) { } });
+        }
+
         @JavascriptInterface
         public void startScan() {
             ui.post(() -> {
@@ -356,30 +404,44 @@ public class MainActivity extends Activity {
                     try { startActivity(new Intent(BluetoothAdapter.ACTION_REQUEST_ENABLE)); } catch (Exception ignored) { }
                     return;
                 }
-                stopScan();
+                stopScanNow(); // 直接停掉上一次的搜尋（不能用 post，不然會把這次的搜尋也停掉）
                 found.clear();
+                // 1. 已經跟手機連著的低功耗藍牙裝置（DSP 被連著時不會廣播，搜尋找不到）
+                try {
+                    if (btm != null) for (BluetoothDevice d : btm.getConnectedDevices(BluetoothProfile.GATT)) addDevice(d, null, 0, true);
+                } catch (Exception ignored) { }
+                // 2. 配對過、支援低功耗藍牙的裝置
+                try {
+                    Set<BluetoothDevice> bonded = adapter.getBondedDevices();
+                    if (bonded != null) for (BluetoothDevice d : bonded) {
+                        int t = d.getType();
+                        if ((t == BluetoothDevice.DEVICE_TYPE_LE || t == BluetoothDevice.DEVICE_TYPE_DUAL) && !found.containsKey(d.getAddress())) addDevice(d, null, 0, false);
+                    }
+                } catch (Exception ignored) { }
+                if (!found.isEmpty()) pushScan();
+                // 3. 搜尋附近正在廣播的裝置
                 scanner = adapter.getBluetoothLeScanner();
                 if (scanner == null) return;
+                final int gen = ++scanGen;
                 scanCb = new ScanCallback() {
                     @Override
                     public void onScanResult(int type, ScanResult r) {
-                        try {
-                            BluetoothDevice d = r.getDevice();
-                            String name = r.getScanRecord() != null ? r.getScanRecord().getDeviceName() : null;
-                            if (name == null) { try { name = d.getName(); } catch (SecurityException ignored) { } }
-                            JSONObject o = new JSONObject();
-                            o.put("address", d.getAddress());
-                            o.put("name", name == null ? "" : name);
-                            o.put("rssi", r.getRssi());
-                            boolean isNew = !found.containsKey(d.getAddress());
-                            found.put(d.getAddress(), o);
-                            if (isNew) pushScan();
-                        } catch (Exception ignored) { }
+                        BluetoothDevice d = r.getDevice();
+                        String name = r.getScanRecord() != null ? r.getScanRecord().getDeviceName() : null;
+                        boolean isNew = !found.containsKey(d.getAddress());
+                        addDevice(d, name, r.getRssi(), false);
+                        if (isNew) pushScan();
+                    }
+
+                    @Override
+                    public void onScanFailed(int code) {
+                        js("window.__ble && window.__ble.onScanError && window.__ble.onScanError(" + code + ")");
                     }
                 };
                 ScanSettings st = new ScanSettings.Builder().setScanMode(ScanSettings.SCAN_MODE_LOW_LATENCY).build();
-                scanner.startScan(null, st, scanCb);
-                ui.postDelayed(this::stopScan, 20000);
+                try { scanner.startScan(null, st, scanCb); }
+                catch (Exception e) { js("window.__ble && window.__ble.onScanError && window.__ble.onScanError(-1)"); }
+                ui.postDelayed(() -> { if (gen == scanGen) stopScanNow(); }, 25000);
             });
         }
 
@@ -390,17 +452,12 @@ public class MainActivity extends Activity {
         }
 
         @JavascriptInterface
-        public void stopScan() {
-            ui.post(() -> {
-                if (scanner != null && scanCb != null) { try { scanner.stopScan(scanCb); } catch (Exception ignored) { } }
-                scanCb = null;
-            });
-        }
+        public void stopScan() { ui.post(MainActivity.this::stopScanNow); }
 
         @JavascriptInterface
         public void connect(final String address) {
             ui.post(() -> {
-                stopScan();
+                stopScanNow();
                 closeGatt();
                 if (adapter == null || !adapter.isEnabled()) { state("error", "手機的藍牙沒有打開"); return; }
                 try {

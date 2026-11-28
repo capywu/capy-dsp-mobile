@@ -50,8 +50,8 @@
   // 手機：先試上次連過的 DSP；沒有的話搜尋附近名稱有 DSP 的裝置
   async function connectAndroid() {
     const B = window.AndroidBle;
-    if (!B.ready()) { B.requestPermissions(); throw new Error('請允許「附近的裝置」和「麥克風」權限，再按一次連線'); }
-    if (S.bleAddr) { st.msg = '連線上次的 DSP…'; updStatus(); try { return await P.connectAndroid(S.bleAddr); } catch {} }
+    if (!B.ready()) { B.requestPermissions(); throw new Error('請允許「附近的裝置」和「位置」權限，再按一次連線'); }
+    if (S.bleAddr) { st.msg = '連線上次的 DSP…'; updStatus(); try { return await P.connectAndroid(S.bleAddr); } catch { st.msg = ''; } }
     const addr = await pickBle(); if (!addr) return;
     st.msg = '藍牙連線中…'; updStatus();
     await P.connectAndroid(addr); S.bleAddr = addr; save();
@@ -59,18 +59,36 @@
   function pickBle() {
     return new Promise((resolve) => {
       const B = window.AndroidBle, ev = window.__ble = window.__ble || {}, found = new Map();
-      let done = false; const finish = (v) => { if (done) return; done = true; try { B.stopScan(); } catch {} $('modal').hidden = true; resolve(v); };
-      const draw = () => {
-        const list = [...found.values()].sort((a, b) => (/dsp/i.test(b.name) ? 1 : 0) - (/dsp/i.test(a.name) ? 1 : 0) || b.rssi - a.rssi);
+      let done = false, timer = null, auto = null;
+      const finish = (v) => { if (done) return; done = true; clearInterval(auto); clearTimeout(timer); try { B.stopScan(); } catch {} $('modal').hidden = true; resolve(v); };
+      const tips = `<div class="bletips"><div class="bt-h">找不到 DSP 的話</div><ul>
+          <li><b>微信小程式要完全關掉</b>：從「最近使用的 App」把微信滑掉。DSP 被連著的時候不會被搜尋到</li>
+          <li>手機的<b>定位（GPS）要打開</b>，很多手機沒開定位就搜尋不到藍牙</li>
+          <li>車子要通電（ACC），DSP 的藍牙才會開</li>
+          <li>手機「設定 → 藍牙」看到的「DSP PLAY」是放音樂用的，不用在那裡連；這裡要找的是「DSP_Play(BLE)」</li></ul></div>`;
+      const draw = (msg) => {
         const el = $('bleList'); if (!el) return;
-        el.innerHTML = list.length ? list.map(d => `<button class="bpdev ${/dsp/i.test(d.name) ? 'hot' : ''}" data-a="${A().esc(d.address)}"><b>${A().esc(d.name || '（沒有名稱）')}</b><span>${d.rssi} dBm</span></button>`).join('') : '<div class="note">搜尋中…</div>';
+        const list = [...found.values()].sort((a, b) => (/dsp/i.test(b.name) ? 1 : 0) - (/dsp/i.test(a.name) ? 1 : 0) || (b.connected ? 1 : 0) - (a.connected ? 1 : 0) || b.rssi - a.rssi);
+        el.innerHTML = (list.length ? list.map(d => `<button class="bpdev ${/dsp/i.test(d.name) ? 'hot' : ''}" data-a="${A().esc(d.address)}"><b>${A().esc(d.name || '（沒有名稱）')}</b><span>${d.connected ? '已跟手機連著' : d.rssi ? d.rssi + ' dBm' : '配對過'}</span></button>`).join('') : `<div class="note">${msg || '搜尋中…'}</div>`) + (msg && !list.some(d => /dsp/i.test(d.name)) ? tips : '');
         el.querySelectorAll('.bpdev').forEach(b => b.onclick = () => finish(b.dataset.a));
       };
       ev.onScan = (json) => { try { JSON.parse(json).forEach(d => found.set(d.address, d)); } catch {} draw(); };
-      // 搜尋 2.5 秒後，如果剛好只有一台名稱是 DSP 開頭的，就自動連線
-      const auto = setInterval(() => { if (done) return clearInterval(auto); const dsp = [...found.values()].filter(d => /^DSP/i.test(d.name || '')); if (dsp.length === 1) { clearInterval(auto); finish(dsp[0].address); } }, 2500);
-      A().modal('📶 搜尋 DSP 的藍牙', `<p class="note">名稱是「DSP_Play(BLE)」。找到一台就會自動連線。手機的微信小程式要先關掉。</p><div class="bplist" id="bleList"><div class="note">搜尋中…</div></div>`, [['取消', () => finish(null)]]);
-      B.startScan(); setTimeout(() => { if (!done && !found.size) { const el = $('bleList'); if (el) el.innerHTML = '<div class="note">找不到藍牙裝置：確認 DSP 有電、手機藍牙已開啟。</div>'; } }, 12000);
+      ev.onScanError = (code) => draw(`搜尋失敗（代碼 ${code}）：請關掉再打開手機藍牙後重試`);
+      const start = () => {
+        clearInterval(auto); clearTimeout(timer); found.clear(); draw();
+        const issue = B.scanIssue ? B.scanIssue() : '';
+        if (issue === 'bt') { draw('手機的藍牙沒有打開'); B.startScan(); return; }
+        if (issue === 'perm') { draw('還沒允許「附近的裝置」權限，請在跳出的視窗按允許，再按「重新搜尋」'); B.requestPermissions(); return; }
+        if (issue === 'location') draw('手機的定位（GPS）沒有打開，可能會搜尋不到。建議先按「打開定位設定」');
+        else if (issue) { draw(issue); return; }
+        B.startScan();
+        // 搜尋 2.5 秒後，如果剛好只有一台名稱是 DSP 開頭的，就自動連線
+        auto = setInterval(() => { if (done) return clearInterval(auto); const dsp = [...found.values()].filter(d => /^DSP/i.test(d.name || '')); if (dsp.length === 1) finish(dsp[0].address); }, 2500);
+        timer = setTimeout(() => { if (!done && ![...found.values()].some(d => /dsp/i.test(d.name || ''))) draw(found.size ? '附近有藍牙裝置，但沒有名稱含 DSP 的' : '找不到藍牙裝置'); }, 12000);
+      };
+      A().modal('📶 搜尋 DSP 的藍牙', `<p class="note">要找的是「DSP_Play(BLE)」，找到一台就會自動連線。</p><div class="bplist" id="bleList"></div>`,
+        [['重新搜尋', () => { start(); return true; }], ['打開定位設定', () => { B.openLocationSettings && B.openLocationSettings(); return true; }], ['取消', () => finish(null)]]);
+      start();
     });
   }
   async function readAll() {
