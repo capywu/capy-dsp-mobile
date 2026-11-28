@@ -123,6 +123,7 @@
       const t = await P.readChannel(i);
       if (t) { Object.assign(S.ch[i], { eq: t.eq, xo: t.xo, on: t.on, pol: t.pol, vol: t.vol, delay: t.delay, raw: t.raw }); n++; }
     }
+    if (P.readGate) { try { const g = await P.readGate(); if (g != null) S.gate = g; } catch {} }
     if (P.masterVol && P.masterVol() != null) S.sys = Object.assign(S.sys || { hex: null, input: 0 }, { master: P.masterVol() });
     S.readAt = Date.now(); st.reading = false; st.msg = n === S.ch.length ? '' : `只讀到 ${n} / ${S.ch.length} 個聲道`;
     save(); if (root && !root.hidden) render();
@@ -390,7 +391,20 @@
         [['確定送出', async () => { for (const ci of targets('xo')) await sendXo(ci); A().toast('分頻已送出'); }], ['取消']]);
     };
   }
+  // 噪聲門：沒放音樂時把輸出關掉，消除嘶嘶聲；預設照 DSP 目前的設定（不會自動打開）
   function renderSys() {
+    renderSys0();
+    const L = P.GATE; if (!L || !$('cdSys')) return;
+    const v = S.gate, known = L.some(x => x.v === v);
+    $('cdSys').insertAdjacentHTML('beforeend', `<div class="gaterow"><span>噪聲門</span><div class="seg sm" id="syGate">${L.map(x => `<button data-v="${x.v}" class="${x.v === v ? 'on' : ''}">${x.n}</button>`).join('')}${v != null && !known ? `<button class="on" disabled>其他（${v}）</button>` : ''}</div></div>
+      <p class="note gnote">沒放音樂時喇叭有「嘶——」聲才需要開。數字越大擋得越多：先從 1 開始，還聽得到再往上加。開太高的話，歌曲最後很小聲的尾音可能會被切掉。${v == null ? '（連線後會顯示 DSP 目前的設定）' : ''}</p>`);
+    $('syGate').querySelectorAll('button[data-v]').forEach(b => b.onclick = async () => {
+      if (!P.connected()) return A().toast('請先連線', true);
+      const nv = +b.dataset.v; const ok = await P.writeGate(nv);
+      if (ok) { S.gate = nv; save(); renderSys(); A().toast(`噪聲門：${nv === L[0].v ? '關閉' : '第 ' + L.find(x => x.v === nv).n + ' 級'}`); } else A().toast('噪聲門沒有送成功（可以按「紀錄」看原因）', true);
+    });
+  }
+  function renderSys0() {
     const s = S.sys || { input: 0, master: -10 };
     if (!P.caps.input) {
       $('cdSys').innerHTML = `<div class="chg"><span>總音量</span><div class="mrow"><input type="range" id="syVol" min="-40" max="0" step="1" value="${s.master}"><b id="syVolV">${s.master} dB</b></div></div>`;
@@ -416,6 +430,7 @@
       <button class="btn sm primary wide" id="cdStyGo" ${styleBusy ? 'disabled' : ''}>${styleBusy ? '送出中…' : '套用風格'}</button>
       <p class="note" id="cdStyMsg">${cur ? `目前：${A().esc(WZ.STYLES[cur.id].n)} ${cur.amt}%${W.xoSoftOn ? '（分頻已改柔）' : ''}` : '還沒套用風格'}<br>${base === 'calib' ? '✅ 基底：精靈的校正結果（換風格不會蓋掉校正）' : base === 'snapshot' ? '基底：套風格前的 EQ（換風格、再套一次都不會疊加）' : '第一次套用時，會保留目前的 EQ 當基底'}</p>
       <button class="btn sm ghost wide" id="cdStySave">把這個聲音存到一組音效…</button>
+      <button class="btn sm ghost wide" id="cdQuickEq" title="延遲、極性、音量不動，用麥克風重新量測並修正 EQ">🎯 只重修 EQ（目標：${A().esc((WZ.TARGETS[W.tgt] || WZ.TARGETS.car).n)}）</button>
       <button class="btn sm danger wide" id="cdEqZero">⟲ 全聲道 EQ 歸零</button>
       <details class="adv"><summary>進階</summary>
         <button class="btn sm ghost wide" id="cdBaseNow">把目前的 EQ 設為新的基底</button>
@@ -428,6 +443,11 @@
       await clearSolo(); styleBusy = true; renderStyle();
       try { const id = W._pick || sel, a = W._amt ?? amt; const n = await WZ.applyStyle(id, a, (t) => { const el = $('cdStyMsg'); if (el) el.textContent = t; }); if (n < 0) return; delete W._pick; delete W._amt; A().toast(`已套用「${WZ.STYLES[id].n}」${a}%（${n} 段 EQ）${W.xoSoftOn ? '，分頻已改柔。建議跑一次精靈的「驗證」確認超低音銜接' : ''}`); }
       finally { styleBusy = false; render(); }
+    };
+    $('cdQuickEq').onclick = async () => {
+      if (!P.connected()) return A().toast('請先連線', true);
+      await clearSolo(); styleBusy = true; renderStyle();
+      try { await WZ.quickEq((t) => { const el = $('cdStyMsg'); if (el) el.textContent = t; }); } finally { styleBusy = false; render(); }
     };
     $('cdStySave').onclick = () => { if (!P.connected()) return A().toast('請先連線', true); window.CapyDspPresets.open({ pick: true, default: S.slot, onPick: (n) => { const m = window.CapyDspPresets._meta(); if (cur && !(m[n] && m[n].name && !/^音效 \d$/.test(m[n].name))) m[n] = Object.assign(m[n] || {}, { name: WZ.STYLES[cur.id].n.split('・').pop().replace(/（.*?）/, '').slice(0, 12) }); return window.CapyDspPresets.saveTo(n, cur ? `風格：${WZ.STYLES[cur.id].n} ${cur.amt}%` : ''); } }); };
     $('cdBaseNow').onclick = () => A().modal('設為新的基底', '<p>把每個聲道現在的 EQ 記下來當基底（Capy 加上去的風格會先扣掉），之後換風格都以這個為準。</p><p class="note">跑過精靈的自動校正也會改用這個基底；再跑一次精靈套用就會換回校正結果。</p>', [['確定', () => { WZ.setBaseFromCurrent(); renderStyle(); A().toast('已設為基底'); }], ['取消']]);

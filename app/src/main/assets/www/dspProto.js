@@ -210,6 +210,22 @@
       return out;
     },
     async saveTables(chs, slot) { return this.saveSlot(chs, slot); },
+    // 噪聲門（type 4 / 0x96）：讀回 8 bytes，寫入 16 bytes；第 4 個 byte 是等級（0 關閉、1–8；連線時讀到 1）
+    GATE: [{ v: 0, n: '關' }, ...[1, 2, 3, 4, 5, 6, 7, 8].map(v => ({ v, n: String(v) }))], // 跟原廠軟體一樣：0 關閉、1–8 等級
+    async readGate() {
+      const r = await this.read(4, 0x96, 0);
+      if (!r || r.len < 4) return null;
+      this.gateRaw = Uint8Array.from(r.data);
+      return r.data[3];
+    },
+    async writeGate(v) {
+      const p = Uint8Array.from([0, 0, 0, 0, 0, 0x1e, 1, 0, 6, 0, 0, 0x7f, 0, 0, 0, 0]);
+      if (this.gateRaw) p.set(this.gateRaw.slice(0, 8), 0);
+      p[3] = v;
+      const ok = await this.write(4, 0x96, 0, p, `噪聲門 ${v}`);
+      if (ok) this.gateRaw = p.slice(0, 8);
+      return ok;
+    },
     // 存完讀回比對（每個聲道 296 bytes 完全一樣才算）
     // 讀回比對；不一樣的聲道等一下再讀一次（DSP 可能還在寫），還是不一樣就把差在哪些位置記到紀錄
     async verifySlot(chs, slot) {

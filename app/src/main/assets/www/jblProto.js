@@ -264,6 +264,11 @@
       new DataView(r.buffer).setFloat32(0, Math.max(-60, Math.min(this.VOLMAX, master)), true);
       return this.setParam(ID.master, r, '總音量');
     },
+    // 噪聲門：參數 309，門檻 dB（float）；出廠 -110 dB ＝ 等於關閉
+    // 跟全音素一樣分 9 段：關（-110 dB）、1–8 級＝門檻 -90 到 -62 dB（數字越大擋得越多）
+    GATE: [{ v: -110, n: '關' }, ...[1, 2, 3, 4, 5, 6, 7, 8].map(k => ({ v: -94 + k * 4, n: String(k) }))],
+    async readGate() { return this.tab && this.tab[309] ? Math.round(new DataView(this.tab[309].buffer, this.tab[309].byteOffset, 12).getFloat32(0, true)) : null; },
+    writeGate(v) { const r = this.tab && this.tab[309] ? Uint8Array.from(this.tab[309]) : new Uint8Array(12); new DataView(r.buffer).setFloat32(0, v, true); return this.setParam(309, r, `噪聲門 ${v} dB`); },
     masterVol() { return this.tab && this.tab[ID.master] ? Math.round(new DataView(this.tab[ID.master].buffer, this.tab[ID.master].byteOffset, 12).getFloat32(0, true)) : null; },
     // 一個聲道的全部參數（音量、31 段 EQ、高通、低通、混音、延遲）：用來比對「跟某組音效一樣嗎」
     buildTable(c) {

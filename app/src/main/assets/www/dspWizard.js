@@ -320,6 +320,63 @@
   const MEAS = {}; // i -> { ir, a, sr }（IR 太大，不存 localStorage）
   // 車用參考曲線：60 Hz 以下 +6 dB 的低頻（車室本身也會加），1 kHz 以上每倍頻程 −1 dB
   const BASE = (f) => 6 / (1 + Math.pow(f / 70, 2)) - 1.0 * Math.max(0, Math.log2(f / 1000));
+  // ---------- 目標曲線（跟 WiiM RoomFit 一樣可以選）：數值取自 REW 的曲線圖，1 kHz ＝ 0 dB ----------
+  const pts = (P0) => (f) => {
+    const x = Math.log10(Math.max(P0[0][0], Math.min(P0[P0.length - 1][0], f)));
+    for (let i = 1; i < P0.length; i++) { const a = Math.log10(P0[i - 1][0]), b = Math.log10(P0[i][0]); if (x <= b) return P0[i - 1][1] + (P0[i][1] - P0[i - 1][1]) * (x - a) / (b - a); }
+    return P0[P0.length - 1][1];
+  };
+  const TARGETS = {
+    bk: { n: 'B&K', c: '#e8675a', d: '低頻比中頻多約 2.5 dB，1 kHz 以上平緩往下（20 kHz −4 dB）。自然、耐聽，最多人用', fn: pts([[20, 1.8], [30, 2.3], [60, 2.5], [120, 2.2], [250, 1.4], [500, 0.7], [1000, 0], [2000, -0.7], [4000, -1.7], [10000, -3], [20000, -4]]) },
+    harman: { n: 'Harman', c: '#5bc489', d: '100 Hz 以下多 7 dB 的厚實低頻，中高頻幾乎平直。低音最飽滿，適合流行、電子', fn: pts([[20, 7], [30, 7.2], [40, 7.2], [50, 7], [60, 6.7], [70, 6.2], [80, 5.6], [100, 4.1], [125, 2.8], [150, 1.7], [200, 0.8], [300, 0.5], [500, 0.3], [1000, 0], [2000, -0.4], [3000, -0.7], [5000, -1.2], [10000, -1.6], [15000, -1.8], [20000, -2.2]]) },
+    zero: { n: '平直（Zero）', c: '#5fa8e8', d: '整條 0 dB，最接近錄音原貌。車內聽起來會比較薄、比較亮', fn: () => 0 },
+    warm: { n: '暖聲', c: '#e8a33d', d: '40–100 Hz 多 2.5 dB，30 Hz 以下收掉（不浪費功率），2 kHz 以上慢慢柔和（20 kHz −6.5 dB）。溫暖不刺耳', fn: pts([[20, -1], [25, 0.6], [30, 1.5], [40, 2.3], [50, 2.45], [60, 2.5], [70, 2.6], [80, 2.55], [100, 2.1], [125, 1.3], [150, 0.5], [200, 0.05], [300, 0], [1000, 0], [1500, 0.05], [2000, -0.1], [3000, -0.5], [4000, -0.9], [5000, -1.3], [7000, -2.1], [10000, -3.2], [15000, -4.5], [20000, -6.5]]) },
+    car: { n: 'Capy 車用', c: '#c88be8', d: '之前版本的預設：60 Hz 以下多 6 dB，1 kHz 以上每倍頻程 −1 dB', fn: BASE },
+  };
+  const T = (f) => (TARGETS[W.tgt] || TARGETS.car).fn(f);
+  function tgtSvg(fn, col, w = 150, h = 70) {
+    const x = (f) => 4 + (w - 8) * Math.log10(f / 20) / 3, y = (v) => (h - 12) / 2 - v * ((h - 12) / 2 - 4) / 8;
+    let d = ''; for (let i = 0; i <= 60; i++) { const f = 20 * Math.pow(1000, i / 60); d += (i ? 'L' : 'M') + x(f).toFixed(1) + ' ' + y(fn(f)).toFixed(1); }
+    const grid = [100, 1000, 10000].map(f => `<line x1="${x(f)}" x2="${x(f)}" y1="2" y2="${h - 12}" stroke="#2a313b" stroke-width="1"/>`).join('')
+      + [[20, '20'], [100, '100'], [1000, '1k'], [10000, '10k']].map(([f, t]) => `<text x="${x(f) + (f === 20 ? 0 : -6)}" y="${h - 1}" font-size="9" fill="#7d8794">${t}</text>`).join('');
+    return `<svg viewBox="0 0 ${w} ${h}" width="100%" height="${h}" preserveAspectRatio="none">${grid}<line x1="4" x2="${w - 4}" y1="${y(0)}" y2="${y(0)}" stroke="#3a424e" stroke-dasharray="3 3"/><path d="${d}" fill="none" stroke="${col}" stroke-width="2"/></svg>`;
+  }
+  // ---------- 多點量測：頭部附近量幾個位置再平均（只用在 EQ 和音量；延遲、極性用正中央那一次） ----------
+  const MPOS = ['頭部正中央', '往左（靠車門）約 15 公分', '往右（靠中控台）約 15 公分', '往前約 10 公分', '往上約 10 公分'];
+  const ptsN = () => [1, 3, 5].includes(W.pts) ? W.pts : 3;
+  function ptsCard() {
+    const n = ptsN();
+    return `<div class="wcard"><b>量測位置</b><div class="seg" id="dwPts">${[[1, '1 個（最快）'], [3, '3 個（推薦）'], [5, '5 個（最準）']].map(([v, t]) => `<button data-v="${v}" class="${v === n ? 'on' : ''}">${t}</button>`).join('')}</div>
+      <p class="note">${n === 1 ? '只量頭部正中央。' : `先在頭部正中央量完全部聲道，再依序移到：${MPOS.slice(1, n).join('、')}，每個位置重量一次後平均。`}只量一點容易被某個位置的反射騙到；平均後修出來的聲音比較自然，頭稍微動也不會差很多。延遲和極性只用正中央那一次。</p></div>`;
+  }
+  function bindPts(b, rerender) { b.querySelectorAll('#dwPts button').forEach(x => x.onclick = () => { W.pts = +x.dataset.v; persist(); rerender(); }); }
+  const askMove = (k, tot) => new Promise(res => A().modal(`移動筆電（第 ${k + 1} / ${tot} 個位置）`,
+    `<p>把筆電（麥克風）移到 <b>${MPOS[k]}</b>，放穩、車內保持安靜後按「量測」。</p><p class="note">位置是以駕駛的頭為中心。</p>`,
+    [['量測', () => res(true)], ['不量了，用目前的結果', () => res(false)]]));
+  // 多個位置的頻率響應平均（用能量平均，不是直接平均 dB）
+  const avgDb = (arrs) => arrs[0].map((_, k) => 10 * Math.log10(arrs.reduce((s2, a) => s2 + Math.pow(10, a[k] / 10), 0) / arrs.length));
+  async function measureMore(list, lvl, prog, frs, lvs) {
+    const sweep = getSweep(), FQ = C().FREQS, n = ptsN();
+    for (let p0 = 1; p0 < n; p0++) {
+      stopNoise();
+      if (!(await askMove(p0, n))) break;
+      await startMeasure();
+      for (const { c, i } of list) {
+        await only([i]); prog(`位置 ${p0 + 1}/${n}：量測 CH${i + 1} ${c.role.pos} ${tName(c.role.type)}`);
+        const m = await MS().measure(sweep, mopt(lvl)), a = MS().analyze(m.ir, m.sr, c.role.type, FQ);
+        (frs[i] = frs[i] || []).push(a.fr); (lvs[i] = lvs[i] || []).push(a.levelDb);
+      }
+    }
+  }
+  function tgtCard() {
+    const cur = TARGETS[W.tgt] ? W.tgt : 'car';
+    return `<div class="wcard"><b>目標曲線</b><span class="note">　精靈會把每個聲道修到這條曲線（跟 WiiM RoomFit 的目標一樣意思）。換了不用重量，按「一鍵套用」就好</span>
+      <div class="tgtgrid">${Object.entries(TARGETS).map(([k, t]) => `<button class="tgtc ${k === cur ? 'on' : ''}" data-t="${k}">${tgtSvg(t.fn, t.c)}<b>${esc(t.n)}${k === cur ? ' ✓' : ''}</b><span class="note">${esc(t.d)}</span></button>`).join('')}</div>
+      <p class="note">縱軸 ±8 dB，虛線是 0 dB。風格（B&W、柔鬆蓬…）會再疊在目標曲線上面。</p></div>`;
+  }
+  function bindTgt(b, rerender) {
+    b.querySelectorAll('.tgtc').forEach(x => x.onclick = () => { W.tgt = x.dataset.t; if (W.auto) W.plan = null; persist(); rerender(); A().toast(`目標曲線：${TARGETS[W.tgt].n}${W.auto ? '，請按「一鍵套用」' : ''}`); });
+  }
   const passband = (c) => { const lo = Math.max(25, c.xo.hf > 20 ? c.xo.hf * 1.25 : 25), hi = Math.min(16000, c.xo.lf < 20000 ? c.xo.lf / 1.25 : 16000); return c.role.type === 'sub' ? [25, Math.min(hi, 120)] : c.role.type === 'tw' ? [Math.max(lo, 2500), hi] : [lo, hi]; };
 
   function vAuto(b) {
@@ -333,11 +390,12 @@
       <p>按一個按鈕，精靈會讓每個聲道輪流發出「咻—」的掃頻聲，用筆電麥克風錄下來，自動算出：</p>
       <div class="autogrid"><div>⏱<b>延遲</b><span>聲音到你耳朵的時間</span></div><div>±<b>極性</b><span>喇叭線有沒有接反</span></div><div>🔊<b>音壓</b><span>每支喇叭多大聲</span></div><div>〰<b>音質</b><span>每支喇叭的頻率響應</span></div><div>🎯<b>超低音銜接</b><span>延遲＋相位最佳組合</span></div><div>↔<b>左右一致</b><span>左右各自修正</span></div></div>
       <div class="wcard"><b>開始前</b><ul class="wol"><li>筆電放在<b>駕駛座頭部的位置</b>（可以用頭枕撐著），螢幕朝前</li><li>關車門、關冷氣風扇，車內保持安靜</li>${W.src === 'bt' ? '<li>筆電已用<b>藍牙連到車機</b>，車機切到藍牙音源、音量開到平常聽音樂的大小</li><li>車機自己的 EQ、重低音、響度（Loudness）先關掉或歸零</li><li>關掉筆電其他會發聲的程式（通知聲會干擾量測）</li>' : W.src === 'aux' ? '<li>AUX 線已接好，精靈會自動把 DSP 切到 AUX，量完切回來</li>' : ''}<li>量測前會先把延遲、相位、音量、EQ 暫時歸零，量完再一次套用新的設定（分頻保留）</li></ul></div>
+      ${tgtCard()}${ptsCard()}
       ${meterCard()}
-      <div class="mrow"><button class="btn primary big" id="dwAutoGo">▶ 開始自動量測（約 ${Math.round(list.length * 7 + 15)} 秒）</button><span class="note" id="dwAutoMsg"></span></div>
+      <div class="mrow"><button class="btn primary big" id="dwAutoGo">▶ 開始自動量測（約 ${Math.round(list.length * (7 + 3 * (ptsN() - 1)) + 15)} 秒）</button><span class="note" id="dwAutoMsg"></span></div>
       <div class="prog" id="dwAutoProg" hidden><div></div></div>
       <div id="dwAutoRes">${W.auto ? autoTable() : ''}</div>`;
-    bindMeter();
+    bindMeter(); bindTgt(b, () => vAuto(b)); bindPts(b, () => vAuto(b));
     $('dwAutoGo').onclick = runAuto;
   }
   function autoTable() {
@@ -361,7 +419,7 @@
   async function runAuto() {
     if (!(await startMeasure())) return;
     const btn = $('dwAutoGo'), msg = $('dwAutoMsg'), pg = $('dwAutoProg'); btn.disabled = true; pg.hidden = false;
-    const list = used(), sweep = getSweep(), FQ = C().FREQS, steps = list.length * 2 + 2;
+    const list = used(), sweep = getSweep(), FQ = C().FREQS, steps = list.length * (1 + ptsN()) + 2;
     let n = 0; const prog = (t) => { n++; msg.textContent = t; pg.firstElementChild.style.width = (n / steps * 100) + '%'; };
     const rows = []; let warn = '';
     try {
@@ -387,6 +445,12 @@
         if (drift > 0.15) warn = `${W.src === 'bt' ? '藍牙' : '音訊'}延遲在量測中變動了 ${fmt(drift, 2)} ms，延遲結果可能不準。建議：關掉筆電其他會發聲的程式後重量一次；一直這樣的話，延遲改用捲尺量（音量、極性、EQ 結果仍可用）。`;
         W.drift = drift;
       }
+      // 其他位置
+      if (rows.length && ptsN() > 1) {
+        const frs = {}, lvs = {}; rows.forEach(r => { frs[r.i] = [r.fr]; lvs[r.i] = [r.levelDb]; });
+        await measureMore(list, lvl, prog, frs, lvs);
+        rows.forEach(r => { if (frs[r.i].length > 1) { r.fr = avgDb(frs[r.i]); r.levelDb = 10 * Math.log10(lvs[r.i].reduce((s2, v) => s2 + Math.pow(10, v / 10), 0) / lvs[r.i].length); r.npts = frs[r.i].length; } });
+      }
     } catch (e) { warn = '量測中斷：' + e.message; }
     finally { stopNoise(); await restoreAll(); btn.disabled = false; btn.textContent = '↻ 重新量測'; pg.hidden = true; }
     if (!rows.length) { msg.textContent = warn; return; }
@@ -395,6 +459,43 @@
     W.plan = null; W.apply = null; persist();
     msg.textContent = '完成 ✅ 按「下一步」看校正結果';
     $('dwAutoRes').innerHTML = autoTable();
+  }
+
+  // ---------- 只重修 EQ：延遲、極性、音量都不動，EQ 暫時歸零後重量每個聲道，再修到目標曲線 ----------
+  async function quickEq(onMsg) {
+    const say = (t) => { if (onMsg) onMsg(t); };
+    if (!C().connected()) { A().toast('請先連線 DSP', true); return false; }
+    if (!W.auto || !W.auto.rows || !W.auto.rows.length) { A().toast('請先跑一次完整的「一鍵自動量測」（要先知道每個聲道是哪支喇叭）', true); return false; }
+    if (W.src === 'none') { A().toast('第 1 步的測試音選了「不量測」，請改成藍牙或 AUX', true); return false; }
+    if (!(await startMeasure())) return false;
+    const rows = W.auto.rows.filter(r => S().ch[r.i] && S().ch[r.i].role.type === r.type), list = rows.map(r => ({ c: S().ch[r.i], i: r.i }));
+    const snap = list.map(({ c, i }) => ({ i, eq: JSON.parse(JSON.stringify(c.eq)) })), FQ = C().FREQS, sweep = getSweep(), lvl = W.lvl ?? -18;
+    let done = false;
+    try {
+      say('EQ 暫時歸零…');
+      for (const { c, i } of list) for (let k = 0; k < 31; k++) if (c.eq[k].g) { c.eq[k].g = 0; await C().sendBand(i, k); }
+      const frs = {}, lvs = {};
+      for (const { c, i } of list) {
+        await only([i]); say(`位置 1/${ptsN()}：量測 CH${i + 1} ${c.role.pos} ${tName(c.role.type)}`);
+        const m = await MS().measure(sweep, mopt(lvl)), a = MS().analyze(m.ir, m.sr, c.role.type, FQ);
+        frs[i] = [a.fr]; lvs[i] = [a.levelDb];
+      }
+      await measureMore(list, lvl, say, frs, lvs);
+      rows.forEach(r => { r.fr = avgDb(frs[r.i]); r.npts = frs[r.i].length; });
+      const np = makePlan();
+      W.plan = W.plan ? Object.assign(W.plan, { eq: np.eq }) : np;
+      W.baseSrc = 'plan'; W.verify = null; W.quickAt = Date.now(); persist();
+      say('送出新的 EQ…');
+      for (const r of rows) await sendEq(r.i, finalEq(r.i));
+      C().save(); done = true;
+      say(`完成 ✅ 已依「${(TARGETS[W.tgt] || TARGETS.car).n}」重修 EQ（${rows[0].npts || 1} 個位置平均）`);
+      return true;
+    } catch (e) { say('中斷：' + e.message); return false; }
+    finally {
+      stopNoise();
+      if (!done) { for (const s0 of snap) { const c = S().ch[s0.i]; c.eq = s0.eq; for (let k = 0; k < 31; k++) await C().sendBand(s0.i, k); } C().save(); }
+      await restoreAll();
+    }
   }
 
   // ---------- 4. 校正結果（全部算好，一鍵套用） ----------
@@ -441,8 +542,8 @@
     }
     // 5) 音量：依目標曲線，每個聲道在自己頻段的音量對齊；後門預設比前門小 4 dB；全部 ≤ 0 dB
     const center = (r) => { const [lo, hi] = passband(ch[r.i]); return Math.sqrt(lo * hi); };
-    const ref = Math.min(...fronts.map(r => r.levelDb - BASE(center(r))).concat(mains.map(r => r.levelDb - BASE(center(r)))));
-    rows.forEach(r => { let v = ref + BASE(center(r)) - r.levelDb; if (/後/.test(r.pos)) v += (W.rearDb ?? -4); plan.vol[r.i] = v; });
+    const ref = Math.min(...fronts.map(r => r.levelDb - T(center(r))).concat(mains.map(r => r.levelDb - T(center(r)))));
+    rows.forEach(r => { let v = ref + T(center(r)) - r.levelDb; if (/後/.test(r.pos)) v += (W.rearDb ?? -4); plan.vol[r.i] = v; });
     const mx = Math.max(...Object.values(plan.vol)); Object.keys(plan.vol).forEach(k => { plan.vol[k] = Math.max(-30, Math.round(plan.vol[k] - mx)); });
     // 6) EQ：每個聲道在自己的頻段內往目標曲線修正（以削減為主，最多 +3 dB）
     rows.forEach(r => {
@@ -450,8 +551,8 @@
       const inb = FQ.map(f => f >= lo && f <= hi);
       const idx = FQ.map((_, k) => k).filter(k => inb[k]);
       if (idx.length < 2) { plan.eq[r.i] = FQ.map(() => 0); return; }
-      const mT = idx.reduce((s, k) => s + BASE(FQ[k]), 0) / idx.length, mM = idx.reduce((s, k) => s + r.fr[k], 0) / idx.length;
-      let corr = FQ.map((f, k) => inb[k] ? (BASE(f) - mT) - (r.fr[k] - mM) : 0);
+      const mT = idx.reduce((s, k) => s + T(FQ[k]), 0) / idx.length, mM = idx.reduce((s, k) => s + r.fr[k], 0) / idx.length;
+      let corr = FQ.map((f, k) => inb[k] ? (T(f) - mT) - (r.fr[k] - mM) : 0);
       corr = corr.map((v, k) => inb[k] ? (corr[Math.max(0, k - 1)] * (inb[k - 1] ? 1 : 0) + 2 * v + corr[Math.min(30, k + 1)] * (inb[k + 1] ? 1 : 0)) / (2 + (inb[k - 1] ? 1 : 0) + (inb[k + 1] ? 1 : 0)) : 0);
       corr = corr.map(v => Math.max(-9, Math.min(r.type === 'sub' ? 4 : 3, v)) * (rear ? 0.5 : 1));
       plan.eq[r.i] = corr.map(v => Math.round(v * 2) / 2);
@@ -521,18 +622,21 @@
     const p = W.plan, rows = W.auto.rows, ch = S().ch;
     const opt = W.apply || (W.apply = { delay: !(W.drift > 0.15), pol: true, vol: true, eq: true });
     b.innerHTML = `<h2>校正結果</h2><p>精靈已經算好每個聲道的設定。懶人做法：直接按「<b>一鍵套用</b>」。</p>
+      ${tgtCard()}
       <table class="wt full"><tr><th>聲道</th><th>喇叭</th><th>延遲</th><th>極性</th><th>音量</th><th>EQ 修正</th></tr>
       ${rows.map(r => `<tr><td>CH${r.i + 1} ${esc(r.pos)}</td><td>${tName(r.type)}</td><td>${fmt((p.delay[r.i] || 0) / 48, 2)} ms <span class="note">${fmt((p.delay[r.i] || 0) * 0.715, 0)} cm</span></td><td>${p.pol[r.i] ? '<b class="warnc">反相</b>' : '正相'}</td><td>${p.vol[r.i]} dB</td><td><canvas class="mini" data-i="${r.i}" width="160" height="34"></canvas></td></tr>`).join('')}</table>
       ${p.notes.length ? `<div class="wcard"><b>銜接分析</b><ul class="wol">${p.notes.map(n => `<li>${esc(n)}</li>`).join('')}</ul></div>` : ''}
       <div class="wcard"><b>要套用的項目</b><div class="mrow">${[['delay', '延遲'], ['pol', '極性'], ['vol', '音量'], ['eq', 'EQ 修正']].map(([k, t]) => `<label class="chk"><input type="checkbox" data-k="${k}" ${opt[k] ? 'checked' : ''}> ${t}</label>`).join('')}
         <span class="spacer"></span><span class="note">後門音量</span><select id="dwRear">${[[0, '跟前門一樣'], [-4, '小 4 dB（音場在前，推薦）'], [-8, '小 8 dB'], [-60, '關掉後門']].map(([v, t]) => `<option value="${v}" ${(W.rearDb ?? -4) === v ? 'selected' : ''}>${t}</option>`).join('')}</select></div></div>
-      <div class="mrow"><button class="btn primary big" id="dwApply">⚡ 一鍵套用</button><span class="note" id="dwApMsg"></span></div>
+      <div class="mrow"><button class="btn primary big" id="dwApply">⚡ 一鍵套用</button><button class="btn" id="dwQuick" title="延遲、極性、音量不動，只重新量測並修正 EQ">🎯 只重修 EQ</button><span class="note" id="dwApMsg"></span></div>
       <div class="prog" id="dwApProg" hidden><div></div></div>
       <div id="dwVerify">${W.verify ? verifyCard() : ''}</div>`;
     b.querySelectorAll('canvas.mini').forEach(cv => drawMini(cv, p.eq[+cv.dataset.i], rows.find(r => r.i === +cv.dataset.i)));
     b.querySelectorAll('[data-k]').forEach(x => x.onchange = () => { opt[x.dataset.k] = x.checked; persist(); });
     $('dwRear').onchange = () => { W.rearDb = +$('dwRear').value; W.plan = null; persist(); vResult(b); };
     $('dwApply').onclick = () => applyPlan(b);
+    bindTgt(b, () => vResult(b));
+    $('dwQuick').onclick = async () => { $('dwQuick').disabled = $('dwApply').disabled = true; const ok = await quickEq(t => { $('dwApMsg').textContent = t; }); if (ok) vResult(b); else { $('dwQuick').disabled = $('dwApply').disabled = false; } };
     bindVerify(b);
   }
   function drawMini(cv, eq, r) {
@@ -573,7 +677,7 @@
         await restoreAll();
         const m = await MS().measure(getSweep(), mopt(W.lvl ?? -18)), FQ = C().FREQS;
         const pk = MS().peak(MS().bandLimit(m.ir, m.sr, 300, 3000));
-        const fr = MS().freqResp(m.ir, m.sr, pk.i, 120, FQ), tgt = FQ.map(f => BASE(f) + styleCurve()[FQ.indexOf(f)]);
+        const fr = MS().freqResp(m.ir, m.sr, pk.i, 120, FQ), tgt = FQ.map(f => T(f) + styleCurve()[FQ.indexOf(f)]);
         const k0 = FQ.map((f, k) => k).filter(k => FQ[k] >= 300 && FQ[k] <= 3000), off = k0.reduce((s, k) => s + fr[k] - tgt[k], 0) / k0.length;
         const rel = fr.map(v => v - off), core = FQ.map((f, k) => k).filter(k => FQ[k] >= 40 && FQ[k] <= 12500);
         W.verify = { fr: rel, tgt, err: Math.sqrt(core.reduce((s, k) => s + Math.pow(rel[k] - tgt[k], 2), 0) / core.length), at: Date.now() }; persist();
@@ -888,5 +992,5 @@
     if ($('dwOld')) { $('dwOld').onclick = () => PR.use(orig, true).then(() => A().toast('現在是：調音前')); $('dwNew').onclick = () => PR.use(W.savedSlot, true).then(() => A().toast('現在是：調音後')); }
   }
 
-  window.CapyDspWizard = { open, go, _W: () => W, applySoftXo, makePlan, finalEq, styleCurve, STYLES, _MEAS: MEAS, applyStyle, setBaseFromCurrent, baseInfo, resetAllEq, slotRecord, persist: () => persist() };
+  window.CapyDspWizard = { open, go, _W: () => W, applySoftXo, makePlan, finalEq, styleCurve, STYLES, _MEAS: MEAS, applyStyle, setBaseFromCurrent, baseInfo, resetAllEq, slotRecord, quickEq, TARGETS, T, tgtSvg, persist: () => persist() };
 })();
