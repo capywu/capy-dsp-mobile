@@ -428,3 +428,17 @@ body.mobile .mixt{width:100vw;height:100dvh;max-height:none;border-radius:0}
 .cdsp .whead > b, .cdsp .whead .btn, .cdsp .whead .status{white-space:nowrap}
 .cdsp .whead .wsub{white-space:nowrap;overflow:hidden;text-overflow:ellipsis;max-width:150px}
 .cdsp .whead{gap:8px}
+/* V1.3.5 全聲道 EQ 歸零、基底選擇 */
+.btn.danger { background: transparent; border: 1px solid rgba(240,120,110,.45); color: #f0a49b; margin-top: 6px; }
+.btn.danger:hover { background: rgba(240,120,110,.12); }
+.basepick { display: flex; flex-direction: column; gap: 8px; margin-top: 10px; }
+.basepick .chk { display: block; padding: 8px 10px; border: 1px solid rgba(255,255,255,.08); border-radius: 8px; line-height: 1.7; }
+.basepick select { background: #1d2230; color: inherit; border: 1px solid rgba(255,255,255,.15); border-radius: 6px; padding: 2px 4px; }
+.basepick #bpSty { max-width: 150px; }
+/* 手機：通訊紀錄縮小、不換行（左右滑動看） */
+body.mobile .cdlog{max-height:22vh;font-size:10px;line-height:1.45;white-space:pre;overflow:auto;margin:0 8px 8px}
+/* 品牌切換 */
+.brandchip{background:#1d2230;border:1px solid var(--line);color:var(--text);border-radius:999px;padding:3px 10px;font:inherit;font-size:12px;cursor:pointer;margin-left:8px;white-space:nowrap}
+.brandchip:hover{border-color:#e8a33d}
+.brandpick{display:flex;flex-direction:column;gap:8px;margin-top:10px}
+.brandpick .bpdev{text-align:left}

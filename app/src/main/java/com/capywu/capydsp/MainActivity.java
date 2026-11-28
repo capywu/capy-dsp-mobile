@@ -64,13 +64,17 @@ import java.util.concurrent.TimeUnit;
 /**
  * Capy DSP：把 Capy EQ 的車用 DSP 介面（網頁）放進 WebView，
  * 再提供原生的藍牙（BLE）、麥克風權限和存檔給網頁使用。
- * DSP 藍牙：服務 AE30，寫入 AE01（不需回應），通知 AE02。指令格式跟 USB 完全一樣。
+ * DSP 藍牙：全音素是服務 AE30，寫入 AE01（不需回應），通知 AE02，指令格式跟 USB 完全一樣。
+ * JBL DSP3544 由網頁端用 setProfiles 換成 FFE0 / AE00 / FFF0，每段 20 bytes。
  */
 @SuppressLint("MissingPermission")
 public class MainActivity extends Activity {
     private static final UUID SVC = UUID.fromString("0000ae30-0000-1000-8000-00805f9b34fb");
     private static final UUID TX = UUID.fromString("0000ae01-0000-1000-8000-00805f9b34fb");
     private static final UUID RX = UUID.fromString("0000ae02-0000-1000-8000-00805f9b34fb");
+    // 可以換成別的品牌（例如 JBL：FFE0/FFE1、AE00/AE01/AE02、FFF0/FFF2/FFF1），依序嘗試
+    private volatile java.util.List<UUID[]> profiles = java.util.Collections.singletonList(new UUID[]{SVC, TX, RX});
+    private volatile int chunkMax = 244;
     private static final UUID CCCD = UUID.fromString("00002902-0000-1000-8000-00805f9b34fb");
     private static final int REQ_PERM = 1, REQ_AUDIO = 2, REQ_FILE = 3;
 
@@ -273,10 +277,11 @@ public class MainActivity extends Activity {
 
         @Override
         public void onServicesDiscovered(BluetoothGatt g, int status) {
-            BluetoothGattService s = g.getService(SVC);
-            if (s == null) { state("error", "這個藍牙裝置不是 DSP（找不到 AE30 服務）"); g.disconnect(); return; }
-            txChar = s.getCharacteristic(TX);
-            rxChar = s.getCharacteristic(RX);
+            BluetoothGattService s = null; UUID[] used = null;
+            for (UUID[] p : profiles) { s = g.getService(p[0]); if (s != null) { used = p; break; } }
+            if (s == null) { state("error", "這個藍牙裝置不是 DSP（找不到通訊服務）"); g.disconnect(); return; }
+            txChar = s.getCharacteristic(used[1]);
+            rxChar = s.getCharacteristic(used[2]);
             if (txChar == null || rxChar == null) { state("error", "DSP 的藍牙通道不完整"); g.disconnect(); return; }
             g.setCharacteristicNotification(rxChar, true);
             BluetoothGattDescriptor d = rxChar.getDescriptor(CCCD);
@@ -357,12 +362,14 @@ public class MainActivity extends Activity {
         BluetoothGattCharacteristic c = txChar;
         if (g == null || c == null) return;
         writeDone.drainPermits();
+        // 支援「不需回應」就用它（快）；不支援的模組改用一般寫入
+        int wt = (c.getProperties() & BluetoothGattCharacteristic.PROPERTY_WRITE_NO_RESPONSE) != 0 ? BluetoothGattCharacteristic.WRITE_TYPE_NO_RESPONSE : BluetoothGattCharacteristic.WRITE_TYPE_DEFAULT;
         for (int tries = 0; tries < 20; tries++) {
             boolean ok;
             if (Build.VERSION.SDK_INT >= 33) {
-                ok = g.writeCharacteristic(c, chunk, BluetoothGattCharacteristic.WRITE_TYPE_NO_RESPONSE) == BluetoothGatt.GATT_SUCCESS;
+                ok = g.writeCharacteristic(c, chunk, wt) == BluetoothGatt.GATT_SUCCESS;
             } else {
-                c.setWriteType(BluetoothGattCharacteristic.WRITE_TYPE_NO_RESPONSE);
+                c.setWriteType(wt);
                 c.setValue(chunk);
                 ok = g.writeCharacteristic(c);
             }
@@ -477,7 +484,7 @@ public class MainActivity extends Activity {
             final byte[] data;
             try { data = unhex(hexStr); } catch (Exception e) { return false; }
             writer.execute(() -> {
-                int size = Math.max(20, Math.min(244, mtu - 3));
+                int size = Math.max(20, Math.min(chunkMax, mtu - 3));
                 try {
                     for (int o = 0; o < data.length; o += size) {
                         int n = Math.min(size, data.length - o);
@@ -492,6 +499,18 @@ public class MainActivity extends Activity {
 
         @JavascriptInterface
         public void disconnect() { ui.post(MainActivity.this::closeGatt); }
+
+        // 設定要找的藍牙服務：[[服務, 寫入, 通知], ...]，以及每段最多幾 bytes
+        @JavascriptInterface
+        public void setProfiles(String json, int chunk) {
+            try {
+                org.json.JSONArray a = new org.json.JSONArray(json);
+                java.util.List<UUID[]> l = new java.util.ArrayList<>();
+                for (int i = 0; i < a.length(); i++) { org.json.JSONArray p = a.getJSONArray(i); l.add(new UUID[]{UUID.fromString(p.getString(0)), UUID.fromString(p.getString(1)), UUID.fromString(p.getString(2))}); }
+                if (!l.isEmpty()) profiles = l;
+                chunkMax = Math.max(20, Math.min(244, chunk));
+            } catch (Exception ignored) { }
+        }
     }
 
     // ---------- 存檔：手機的「下載／CapyDSP」資料夾 ----------

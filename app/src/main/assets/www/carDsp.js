@@ -5,7 +5,8 @@
   const $ = (id) => document.getElementById(id);
   const fmt = (n, d = 1) => (Math.round(n * Math.pow(10, d)) / Math.pow(10, d)).toFixed(d);
   const FREQS = [20, 25, 32, 40, 50, 63, 80, 100, 125, 160, 200, 250, 315, 400, 500, 630, 800, 1000, 1250, 1600, 2000, 2500, 3150, 4000, 5000, 6300, 8000, 10000, 12500, 16000, 20000];
-  const NAMES = ['CH1', 'CH2', 'CH3', 'CH4', 'CH5', 'CH6', 'CH7', 'CH8', 'CH9', 'CH10'];
+  const NAMES = Array.from({ length: P.CH || 10 }, (_, i) => 'CH' + (i + 1));
+  const BR = window.CapyBrand || { id: 'qys', isJbl: false, key: (k) => k, info: { name: '全音素' } };
   const XTYPE = ['寧克', '貝塞爾', '巴特沃斯'];
   const SLOPE = ['6', '12', '18', '24', '30', '36', '42', '48'];
   const ETYPE = ['峰值', '低架', '高架'];
@@ -16,8 +17,8 @@
   const msOf = (smp) => smp / 48, smpOf = (ms) => Math.round(ms * 48);
 
   const store = {
-    get() { try { return JSON.parse(localStorage.getItem('capyeq.cardsp2')); } catch { return null; } },
-    set(v) { try { localStorage.setItem('capyeq.cardsp2', JSON.stringify(v)); } catch {} },
+    get() { try { return JSON.parse(localStorage.getItem(BR.key('capyeq.cardsp2'))); } catch { return null; } },
+    set(v) { try { localStorage.setItem(BR.key('capyeq.cardsp2'), JSON.stringify(v)); } catch {} },
   };
   const freshCh = (i) => ({
     name: NAMES[i], eq: FREQS.map(f => ({ f, g: 0, qi: 14, t: 0 })),
@@ -30,22 +31,37 @@
   const st = { reading: false, msg: '' };
 
   // ---------- 通訊包裝 ----------
-  P.onLog = (e) => { const el = $('cdLog'); if (el && !el.hidden) { el.textContent += `\n${new Date(e.t).toLocaleTimeString('zh-TW', { hour12: false })}  ${e.dir}  ${e.note}  ${e.hex}`; el.scrollTop = 1e9; } };
+  // 手機畫面窄：每筆只顯示前 12 bytes，警告標成 ⚠
+  const logLine = (e) => { const mob = document.body.classList.contains('mobile'), hx = mob && e.hex.length > 36 ? e.hex.slice(0, 36) + '…' : e.hex; return `${new Date(e.t).toLocaleTimeString('zh-TW', { hour12: false })}  ${e.dir === 'warn' ? '⚠' : e.dir}  ${e.note}  ${hx}`; };
+  P.onLog = (e) => { const el = $('cdLog'); if (el && !el.hidden) { el.textContent += '\n' + logLine(e); el.scrollTop = 1e9; } };
   // 連線：手機 APK 用藍牙；電腦預設 USB，找不到時可以改用藍牙
   const isAndroid = () => !!window.AndroidBle;
   P.onDrop = () => { updStatus(); A().toast('DSP 連線中斷了，請重新連線', true); };
   async function connect(kind) {
     try {
       if (isAndroid()) await connectAndroid();
-      else if (kind === 'ble') await P.connectWebBle();
+      else if (kind === 'ble' || !P.caps.usb) await connectDesktopBle();
       else {
         try { await P.connect(); }
         catch (e) { if (navigator.bluetooth) return A().modal('找不到 USB 的 DSP', `<p>${A().esc(e.message)}</p><p>要改用<b>藍牙</b>連線嗎？（DSP 的藍牙名稱是「DSP_Play(BLE)」，手機的微信小程式要先關掉）</p>`, [['改用藍牙連線', () => connect('ble')], ['取消']]); throw e; }
       }
       if (!P.connected()) return updStatus();
-      await readAll(); A().toast(`DSP 已${P.via === 'ble' ? '用藍牙' : ''}連線，已讀取目前設定`);
+      const n = await readAll(); A().toast(n ? `DSP 已${P.via === 'ble' ? '用藍牙' : ''}連線，已讀取目前設定` : '已連線，但讀不到設定（可以按「紀錄」看原因）', !n);
     } catch (e) { A().toast(e.message, true); }
     updStatus();
+  }
+  // 電腦藍牙：Chromium 找到的裝置列出來讓你選（名稱有 DSP / JBL 的排前面）
+  function connectDesktopBle() {
+    const B = window.capy && window.capy.bt, list = new Map(); let active = true;
+    const hot = (n) => BR.isJbl ? /jbl|dsp/i.test(n || '') : /dsp/i.test(n || '');
+    const draw = () => { const el = $('bleList'); if (!el) return; const a = [...list.values()].sort((x, y) => (hot(y.name) ? 1 : 0) - (hot(x.name) ? 1 : 0));
+      el.innerHTML = a.length ? a.map(d => `<button class="bpdev ${hot(d.name) ? 'hot' : ''}" data-id="${A().esc(d.id)}"><b>${A().esc(d.name || '（沒有名稱）')}</b><span>${A().esc(d.id.slice(0, 17))}</span></button>`).join('') : '<p class="note">搜尋中…</p>';
+      el.querySelectorAll('.bpdev').forEach(b => b.onclick = () => { active = false; B.pick(b.dataset.id); $('modal').hidden = true; }); };
+    if (B && !connectDesktopBle._hooked) { connectDesktopBle._hooked = true; B.onList((a) => { const f = connectDesktopBle._on; if (f) f(a); }); }
+    connectDesktopBle._on = (a) => { if (!active) return; a.forEach(d => list.set(d.id, d)); draw(); };
+    if (B) A().modal(`📶 搜尋 ${A().esc(BR.info.name)} 的藍牙`, `<p class="note">${BR.isJbl ? '找名稱有 JBL 或 DSP 的裝置。手機的 JBL App 要先關掉。' : '要找的是「DSP_Play(BLE)」。手機的微信小程式要先關掉。'}</p><div class="bplist" id="bleList"><p class="note">搜尋中…</p></div>`,
+      [['取消', () => { active = false; B.cancel(); }]]);
+    return P.connectWebBle().finally(() => { active = false; connectDesktopBle._on = null; });
   }
   // 手機：先試上次連過的 DSP；沒有的話搜尋附近名稱有 DSP 的裝置
   async function connectAndroid() {
@@ -59,17 +75,21 @@
   function pickBle() {
     return new Promise((resolve) => {
       const B = window.AndroidBle, ev = window.__ble = window.__ble || {}, found = new Map();
+      const hot = (n) => (BR.isJbl ? /jbl|dsp/i : /dsp/i).test(n || '');
       let done = false, timer = null, auto = null;
       const finish = (v) => { if (done) return; done = true; clearInterval(auto); clearTimeout(timer); try { B.stopScan(); } catch {} $('modal').hidden = true; resolve(v); };
-      const tips = `<div class="bletips"><div class="bt-h">找不到 DSP 的話</div><ul>
+      const tips = BR.isJbl ? `<div class="bletips"><div class="bt-h">找不到 JBL DSP 的話</div><ul>
+          <li><b>JBL 官方 App 要完全關掉</b>：DSP 被連著的時候不會被搜尋到</li>
+          <li>手機的<b>定位（GPS）要打開</b></li><li>車子要通電（ACC），DSP 的藍牙才會開</li>
+          <li>名稱不一定有 JBL：可以用「重新搜尋」比較 DSP 開關前後多出來的那一台</li></ul></div>` : `<div class="bletips"><div class="bt-h">找不到 DSP 的話</div><ul>
           <li><b>微信小程式要完全關掉</b>：從「最近使用的 App」把微信滑掉。DSP 被連著的時候不會被搜尋到</li>
           <li>手機的<b>定位（GPS）要打開</b>，很多手機沒開定位就搜尋不到藍牙</li>
           <li>車子要通電（ACC），DSP 的藍牙才會開</li>
           <li>手機「設定 → 藍牙」看到的「DSP PLAY」是放音樂用的，不用在那裡連；這裡要找的是「DSP_Play(BLE)」</li></ul></div>`;
       const draw = (msg) => {
         const el = $('bleList'); if (!el) return;
-        const list = [...found.values()].sort((a, b) => (/dsp/i.test(b.name) ? 1 : 0) - (/dsp/i.test(a.name) ? 1 : 0) || (b.connected ? 1 : 0) - (a.connected ? 1 : 0) || b.rssi - a.rssi);
-        el.innerHTML = (list.length ? list.map(d => `<button class="bpdev ${/dsp/i.test(d.name) ? 'hot' : ''}" data-a="${A().esc(d.address)}"><b>${A().esc(d.name || '（沒有名稱）')}</b><span>${d.connected ? '已跟手機連著' : d.rssi ? d.rssi + ' dBm' : '配對過'}</span></button>`).join('') : `<div class="note">${msg || '搜尋中…'}</div>`) + (msg && !list.some(d => /dsp/i.test(d.name)) ? tips : '');
+        const list = [...found.values()].sort((a, b) => (hot(b.name) ? 1 : 0) - (hot(a.name) ? 1 : 0) || (b.connected ? 1 : 0) - (a.connected ? 1 : 0) || b.rssi - a.rssi);
+        el.innerHTML = (list.length ? list.map(d => `<button class="bpdev ${hot(d.name) ? 'hot' : ''}" data-a="${A().esc(d.address)}"><b>${A().esc(d.name || '（沒有名稱）')}</b><span>${d.connected ? '已跟手機連著' : d.rssi ? d.rssi + ' dBm' : '配對過'}</span></button>`).join('') : `<div class="note">${msg || '搜尋中…'}</div>`) + (msg && !list.some(d => hot(d.name)) ? tips : '');
         el.querySelectorAll('.bpdev').forEach(b => b.onclick = () => finish(b.dataset.a));
       };
       ev.onScan = (json) => { try { JSON.parse(json).forEach(d => found.set(d.address, d)); } catch {} draw(); };
@@ -83,10 +103,10 @@
         else if (issue) { draw(issue); return; }
         B.startScan();
         // 搜尋 2.5 秒後，如果剛好只有一台名稱是 DSP 開頭的，就自動連線
-        auto = setInterval(() => { if (done) return clearInterval(auto); const dsp = [...found.values()].filter(d => /^DSP/i.test(d.name || '')); if (dsp.length === 1) finish(dsp[0].address); }, 2500);
-        timer = setTimeout(() => { if (!done && ![...found.values()].some(d => /dsp/i.test(d.name || ''))) draw(found.size ? '附近有藍牙裝置，但沒有名稱含 DSP 的' : '找不到藍牙裝置'); }, 12000);
+        auto = setInterval(() => { if (done) return clearInterval(auto); const dsp = [...found.values()].filter(d => hot(d.name)); if (dsp.length === 1) finish(dsp[0].address); }, 2500);
+        timer = setTimeout(() => { if (!done && ![...found.values()].some(d => hot(d.name))) draw(found.size ? (BR.isJbl ? '附近有藍牙裝置，但沒有名稱含 JBL / DSP 的：可以直接點選看看' : '附近有藍牙裝置，但沒有名稱含 DSP 的') : '找不到藍牙裝置'); }, 12000);
       };
-      A().modal('📶 搜尋 DSP 的藍牙', `<p class="note">要找的是「DSP_Play(BLE)」，找到一台就會自動連線。</p><div class="bplist" id="bleList"></div>`,
+      A().modal(`📶 搜尋 ${A().esc(BR.info.name)} 的藍牙`, `<p class="note">${BR.isJbl ? '找名稱有 JBL 或 DSP 的裝置' : '要找的是「DSP_Play(BLE)」'}，找到一台就會自動連線。</p><div class="bplist" id="bleList"></div>`,
         [['重新搜尋', () => { start(); return true; }], ['打開定位設定', () => { B.openLocationSettings && B.openLocationSettings(); return true; }], ['取消', () => finish(null)]]);
       start();
     });
@@ -96,13 +116,15 @@
     const info = await P.readInfo();
     S.devName = info.name || S.devName;
     if (info.sys) { const b = info.sys.split(' ').map(h => parseInt(h, 16)); S.sys = { hex: info.sys, input: b[0], master: b[2] - 60 }; }
+    if (info.preset && P.curSlot) S.slot = P.curSlot;
     let n = 0;
-    for (let i = 0; i < 10; i++) {
+    for (let i = 0; i < S.ch.length; i++) {
       st.msg = `讀取 CH${i + 1}…`; updStatus();
       const t = await P.readChannel(i);
       if (t) { Object.assign(S.ch[i], { eq: t.eq, xo: t.xo, on: t.on, pol: t.pol, vol: t.vol, delay: t.delay, raw: t.raw }); n++; }
     }
-    S.readAt = Date.now(); st.reading = false; st.msg = n === 10 ? '' : `只讀到 ${n} / 10 個聲道`;
+    if (P.masterVol && P.masterVol() != null) S.sys = Object.assign(S.sys || { hex: null, input: 0 }, { master: P.masterVol() });
+    S.readAt = Date.now(); st.reading = false; st.msg = n === S.ch.length ? '' : `只讀到 ${n} / ${S.ch.length} 個聲道`;
     save(); if (root && !root.hidden) render();
     return n;
   }
@@ -170,15 +192,15 @@
     $('lkKeep').onclick = () => after ? after() : ($('mBody').innerHTML = body);
   }
   const sendBand = (ci, bi) => P.writeBand(ci, bi, S.ch[ci].eq[bi]);
-  const sendXo = (ci) => P.writeXo(ci, S.ch[ci].xo);
+  const sendXo = (ci) => { if (P.normXo) S.ch[ci].xo = P.normXo(S.ch[ci].xo); return P.writeXo(ci, S.ch[ci].xo); };
   const sendChan = (ci) => P.writeChan(ci, solo != null && solo !== ci ? { ...S.ch[ci], on: false } : S.ch[ci]);
   async function sendChannelAll(ci) { for (let b = 0; b < 31; b++) await sendBand(ci, b); await sendXo(ci); await sendChan(ci); }
   async function setSolo(ci) { // 獨奏＝其他聲道暫時靜音（DSP 裡記住的開關不會被改掉）
     const prev = solo; solo = ci;
-    for (let j = 0; j < 10; j++) if (j !== ci || prev != null) await sendChan(j);
+    for (let j = 0; j < S.ch.length; j++) if (j !== ci || prev != null) await sendChan(j);
     renderChList(); updStatus();
   }
-  async function clearSolo() { if (solo == null) return; solo = null; for (let j = 0; j < 10; j++) await sendChan(j); renderChList(); updStatus(); }
+  async function clearSolo() { if (solo == null) return; solo = null; for (let j = 0; j < S.ch.length; j++) await sendChan(j); renderChList(); updStatus(); }
 
   // ---------- 曲線 ----------
   function bandResp(e, f) { const type = ['PK', 'LSC', 'HSC'][e.t] || 'PK'; return A().D.response([{ type, freq: e.f, gain: e.g, q: e.t ? 0.707 : qOf(e.qi) }], f); }
@@ -200,7 +222,7 @@
   function open() {
     if (!root) {
       root = document.createElement('div'); root.className = 'wiz'; root.hidden = true;
-      root.innerHTML = `<div class="wbox cdsp"><div class="whead"><b>🔌 車用 DSP</b><span class="wsub" id="cdDev">全音素 DSP · USB</span>
+      root.innerHTML = `<div class="wbox cdsp"><div class="whead"><b>🔌 車用 DSP</b><button class="brandchip" id="cdBrand" title="切換 DSP 品牌">${A().esc(BR.info.name)} ▾</button><span class="wsub" id="cdDev"></span>
           <span class="status" id="cdStat"><span class="dot"></span><span class="txt">未連線</span></span>
           <button class="btn sm primary" id="cdConn">連線 DSP</button><button class="btn sm ghost" id="cdRead" title="重新讀取 DSP 目前的設定">↻ 讀取</button>
           <div class="spacer"></div>
@@ -239,6 +261,9 @@
         <pre class="out cdlog" id="cdLog" hidden></pre></div>`;
       document.body.appendChild(root);
       $('cdClose').onclick = async () => { await clearSolo(); root.hidden = true; };
+      $('cdBrand').onclick = brandDialog;
+      if (!P.caps.diag) ['cdOther', 'cdBt', 'cdDiag'].forEach(id => { $(id).hidden = true; });
+      if (!P.caps.files) ['cdImp', 'cdExp'].forEach(id => { $(id).hidden = true; }), $('cdImp').previousElementSibling.hidden = true;
       $('cdConn').onclick = async () => { if (P.connected()) { await clearSolo(); await P.disconnect(); updStatus(); } else safety(() => connect()); };
       $('cdRead').onclick = async () => { if (!P.connected()) return A().toast('請先連線', true); await readAll(); A().toast('已重新讀取'); };
       $('cdWiz').onclick = () => window.CapyDspWizard && window.CapyDspWizard.open();
@@ -249,18 +274,18 @@
       $('cdLive').onchange = () => { S.live = $('cdLive').checked; save(); };
       $('cdLink').onclick = () => { if (!(S.groups || []).length) return linkDialog(); S.link = !S.link; save(); render(); };
       $('cdLinkSet').onclick = () => linkDialog();
-      $('cdLogBtn').onclick = () => { const el = $('cdLog'); el.hidden = !el.hidden; el.textContent = P.log.slice(-300).map(e => `${new Date(e.t).toLocaleTimeString('zh-TW', { hour12: false })}  ${e.dir}  ${e.note}  ${e.hex}`).join('\n'); el.scrollTop = 1e9; };
+      $('cdLogBtn').onclick = () => { const el = $('cdLog'); el.hidden = !el.hidden; el.textContent = P.log.slice(-300).map(logLine).join('\n'); el.scrollTop = 1e9; $('cdLogBtn').classList.toggle('on', !el.hidden); $('cdLogBtn').textContent = el.hidden ? '紀錄' : '關閉紀錄'; };
 
       $('cdZero').onclick = async () => { for (const ci of targets()) { S.ch[ci].eq.forEach((e, i) => { e.f = FREQS[i]; e.g = 0; e.qi = 14; e.t = 0; }); if (S.live) for (let b = 0; b < 31; b++) await sendBand(ci, b); } save(); render(); };
       $('cdSendCh').onclick = () => safety(async () => { await sendChannelAll(S.sel); A().toast('已送出'); });
-      $('cdSendAll').onclick = () => safety(async () => { for (let i = 0; i < 10; i++) { st.msg = `送出 CH${i + 1}…`; updStatus(); await sendChannelAll(i); } st.msg = ''; updStatus(); A().toast('全部送出完成'); });
+      $('cdSendAll').onclick = () => safety(async () => { for (let i = 0; i < S.ch.length; i++) { st.msg = `送出 CH${i + 1}…`; updStatus(); await sendChannelAll(i); } st.msg = ''; updStatus(); A().toast('全部送出完成'); });
       $('cdImp').onclick = () => $('cdFile').click();
       $('cdFile').onchange = importDsps;
       $('cdExp').onclick = exportDsps;
       const cv = $('cdCv'); let drag = false;
       const pick = (e) => { const r = cv.getBoundingClientRect(); return { x: e.clientX - r.left, y: e.clientY - r.top, r }; };
       cv.onmousedown = (e) => { const p = pick(e); const fx = (f) => 40 + Math.log10(f / 20) / 3 * (p.r.width - 50); let best = 0, bd = 1e9; S.ch[S.sel].eq.forEach((b, i) => { const d = Math.abs(fx(b.f) - p.x); if (d < bd) { bd = d; best = i; } }); S.band = best; drag = true; render(); };
-      window.addEventListener('mousemove', (e) => { if (!drag || root.hidden) return; const p = pick(e); const g = Math.round(((1 - (p.y - 10) / (p.r.height - 30)) * 40 - 20) * 2) / 2; setGain(S.band, Math.max(-20, Math.min(20, g))); });
+      window.addEventListener('mousemove', (e) => { if (!drag || root.hidden) return; const p = pick(e); const g = Math.round(((1 - (p.y - 10) / (p.r.height - 30)) * 40 - 20) * 2) / 2; setGain(S.band, Math.max(-P.EQMAX, Math.min(P.EQMAX, g))); });
       window.addEventListener('mouseup', async () => { if (drag) { drag = false; if (S.live) for (const ci of targets()) await sendBand(ci, S.band); } });
     }
     root.hidden = false; render();
@@ -289,7 +314,7 @@
     const c = P.connected();
     s.className = 'status ' + (c ? 'ok' : 'bad'); s.querySelector('.txt').textContent = c ? (st.reading ? '讀取中…' : P.via === 'ble' ? 'DSP 已連線（藍牙）' : 'DSP 已連線') : '未連線';
     $('cdConn').textContent = c ? '中斷連線' : '連線 DSP';
-    $('cdDev').textContent = S.devName ? `${S.devName}` + (S.readAt ? ` · 上次讀取 ${new Date(S.readAt).toLocaleTimeString('zh-TW', { hour12: false })}` : '') : (isAndroid() ? '全音素 DSP · 藍牙' : '全音素 DSP · USB');
+    $('cdDev').textContent = S.devName ? `${S.devName}` + (S.readAt ? ` · 上次讀取 ${new Date(S.readAt).toLocaleTimeString('zh-TW', { hour12: false })}` : '') : (`${BR.info.name} · ${isAndroid() || !P.caps.usb ? '藍牙' : 'USB'}`);
     $('cdMsg').textContent = st.msg;
     const sb = $('cdSolo');
     if (solo != null) { sb.hidden = false; sb.innerHTML = `🔊 獨奏中：CH${solo + 1} ${S.ch[solo].name}（其他聲道暫時靜音） <button class="btn sm" id="cdUnsolo">全部恢復</button>`; $('cdUnsolo').onclick = clearSolo; }
@@ -330,7 +355,7 @@
       <label>類型 <select id="bt">${ETYPE.map((t, i) => `<option value="${i}" ${i === e.t ? 'selected' : ''}>${t}</option>`).join('')}</select></label>`;
     const upd = (fn) => () => { targets().forEach(ci => fn(S.ch[ci].eq[S.band])); changedEq(S.band); };
     $('bf').onchange = upd(x => { x.f = Math.max(20, Math.min(20000, Math.round(+$('bf').value || x.f))); });
-    $('bg').onchange = upd(x => { x.g = Math.max(-20, Math.min(20, Math.round((+$('bg').value || 0) * 10) / 10)); });
+    $('bg').onchange = upd(x => { x.g = Math.max(-P.EQMAX, Math.min(P.EQMAX, Math.round((+$('bg').value || 0) * 10) / 10)); });
     $('bq').onchange = upd(x => { x.qi = qiOf(+$('bq').value || 4); });
     $('bt').onchange = upd(x => { x.t = +$('bt').value; });
   }
@@ -367,10 +392,14 @@
   }
   function renderSys() {
     const s = S.sys || { input: 0, master: -10 };
+    if (!P.caps.input) {
+      $('cdSys').innerHTML = `<div class="chg"><span>總音量</span><div class="mrow"><input type="range" id="syVol" min="-40" max="0" step="1" value="${s.master}"><b id="syVolV">${s.master} dB</b></div></div>`;
+      $('syVol').oninput = () => { $('syVolV').textContent = $('syVol').value + ' dB'; };
+      $('syVol').onchange = async () => { S.sys = Object.assign(S.sys || { hex: null, input: 0 }, { master: +$('syVol').value }); save(); if (P.connected()) await P.writeSys(null, null, S.sys.master); };
+      return;
+    }
     $('cdSys').innerHTML = `<div class="chg"><span>輸入源</span><select id="syIn">${INPUTS.map((t, i) => `<option value="${i}" ${i === s.input ? 'selected' : ''}>${t}</option>`).join('')}${s.input > 1 ? `<option value="${s.input}" selected>其他（${s.input}）</option>` : ''}</select>
-      <span>總音量</span><div class="mrow"><input type="range" id="syVol" min="-40" max="0" step="1" value="${s.master}"><b id="syVolV">${s.master} dB</b></div></div>
-      <button class="btn sm ghost wide" id="cdMixT">🎛 檢測：混音能不能相減（環繞感）${S.mixNeg ? ' ✅' : ''}</button>`;
-    $('cdMixT').onclick = () => window.CapyMixTest && window.CapyMixTest.open();
+      <span>總音量</span><div class="mrow"><input type="range" id="syVol" min="-40" max="0" step="1" value="${s.master}"><b id="syVolV">${s.master} dB</b></div></div>`;
     $('syVol').oninput = () => { $('syVolV').textContent = $('syVol').value + ' dB'; };
     const send = async () => { S.sys = Object.assign(S.sys || { hex: null }, { input: +$('syIn').value, master: +$('syVol').value }); save(); if (P.connected()) await P.writeSys(S.sys.hex, S.sys.input, S.sys.master); };
     $('syIn').onchange = send; $('syVol').onchange = send;
@@ -385,8 +414,9 @@
       ${sel === 'soft' ? `<label class="chk softxo"><input type="checkbox" id="cdSoftXo" ${W.softXo !== false ? 'checked' : ''}> 分頻也改柔（超低音、門板改 12 dB 貝塞爾，低頻更蓬；換別的風格自動恢復）</label>` : ''}
       <div class="mrow"><span class="note">強度</span><input type="range" id="cdAmt" min="0" max="150" step="10" value="${amt}" style="flex:1"><b id="cdAmtV">${amt}%</b></div>
       <button class="btn sm primary wide" id="cdStyGo" ${styleBusy ? 'disabled' : ''}>${styleBusy ? '送出中…' : '套用風格'}</button>
-      <p class="note" id="cdStyMsg">${cur ? `目前：${A().esc(WZ.STYLES[cur.id].n)} ${cur.amt}%${W.xoSoftOn ? '（分頻已改柔）' : ''}` : '還沒套用風格'}<br>${base === 'calib' ? '✅ 基底：精靈的校正結果（換風格不會蓋掉校正）' : base === 'snapshot' ? '基底：第一次套風格前的 EQ' : '第一次套用時，會保留目前的 EQ 當基底'}</p>
+      <p class="note" id="cdStyMsg">${cur ? `目前：${A().esc(WZ.STYLES[cur.id].n)} ${cur.amt}%${W.xoSoftOn ? '（分頻已改柔）' : ''}` : '還沒套用風格'}<br>${base === 'calib' ? '✅ 基底：精靈的校正結果（換風格不會蓋掉校正）' : base === 'snapshot' ? '基底：套風格前的 EQ（換風格、再套一次都不會疊加）' : '第一次套用時，會保留目前的 EQ 當基底'}</p>
       <button class="btn sm ghost wide" id="cdStySave">把這個聲音存到一組音效…</button>
+      <button class="btn sm danger wide" id="cdEqZero">⟲ 全聲道 EQ 歸零</button>
       <details class="adv"><summary>進階</summary>
         <button class="btn sm ghost wide" id="cdBaseNow">把目前的 EQ 設為新的基底</button>
         <button class="btn sm ghost wide" id="cdFitHome">只把 Capy EQ 曲線直接寫入這個聲道（會覆蓋）</button></details>`;
@@ -396,19 +426,31 @@
     $('cdStyGo').onclick = async () => {
       if (!P.connected()) return A().toast('請先連線', true);
       await clearSolo(); styleBusy = true; renderStyle();
-      try { const id = W._pick || sel, a = W._amt ?? amt; const n = await WZ.applyStyle(id, a, (t) => { const el = $('cdStyMsg'); if (el) el.textContent = t; }); delete W._pick; delete W._amt; A().toast(`已套用「${WZ.STYLES[id].n}」${a}%（${n} 段 EQ）${W.xoSoftOn ? '，分頻已改柔。建議跑一次精靈的「驗證」確認超低音銜接' : ''}`); }
+      try { const id = W._pick || sel, a = W._amt ?? amt; const n = await WZ.applyStyle(id, a, (t) => { const el = $('cdStyMsg'); if (el) el.textContent = t; }); if (n < 0) return; delete W._pick; delete W._amt; A().toast(`已套用「${WZ.STYLES[id].n}」${a}%（${n} 段 EQ）${W.xoSoftOn ? '，分頻已改柔。建議跑一次精靈的「驗證」確認超低音銜接' : ''}`); }
       finally { styleBusy = false; render(); }
     };
     $('cdStySave').onclick = () => { if (!P.connected()) return A().toast('請先連線', true); window.CapyDspPresets.open({ pick: true, default: S.slot, onPick: (n) => { const m = window.CapyDspPresets._meta(); if (cur && !(m[n] && m[n].name && !/^音效 \d$/.test(m[n].name))) m[n] = Object.assign(m[n] || {}, { name: WZ.STYLES[cur.id].n.split('・').pop().replace(/（.*?）/, '').slice(0, 12) }); return window.CapyDspPresets.saveTo(n, cur ? `風格：${WZ.STYLES[cur.id].n} ${cur.amt}%` : ''); } }); };
-    $('cdBaseNow').onclick = () => A().modal('設為新的基底', '<p>把每個聲道現在的 EQ（扣掉目前的風格）記下來，之後換風格都以這個為準。</p><p class="note">如果跑過精靈的自動校正，會改用這個新的基底取代校正結果。</p>', [['確定', () => { WZ.setBaseFromCurrent(); if (W.plan) { W.plan.eq = {}; Object.keys(W.base).forEach(k => { W.plan.eq[k] = W.base[k]; }); } WZ.persist(); renderStyle(); A().toast('已設為基底'); }], ['取消']]);
+    $('cdBaseNow').onclick = () => A().modal('設為新的基底', '<p>把每個聲道現在的 EQ 記下來當基底（Capy 加上去的風格會先扣掉），之後換風格都以這個為準。</p><p class="note">跑過精靈的自動校正也會改用這個基底；再跑一次精靈套用就會換回校正結果。</p>', [['確定', () => { WZ.setBaseFromCurrent(); renderStyle(); A().toast('已設為基底'); }], ['取消']]);
+    $('cdEqZero').onclick = () => { if (!P.connected()) return A().toast('請先連線', true); A().modal('全聲道 EQ 歸零', `<p>把 ${S.ch.length} 個聲道的 31 段 EQ 全部改成 0 dB，並取消目前的風格（哥德堡的後門延遲、柔鬆蓬的分頻會恢復）。</p><p class="note">延遲、音量、相位、一般的分頻不會動。只改 DSP 目前的聲音，要保留請再按「儲存到 DSP」。</p>`, [['歸零', async () => { await clearSolo(); styleBusy = true; renderStyle(); try { const n = await WZ.resetAllEq((t) => { const el = $('cdStyMsg'); if (el) el.textContent = t; }); A().toast(`已歸零（送出 ${n} 段）`); } finally { styleBusy = false; render(); } }], ['取消']]); };
     $('cdFitHome').onclick = () => applyFit(A().effective().filter(b => !b.ch || b.ch === 'A'), '已把 Capy EQ 的曲線寫入');
   }
   function renderSlots() {
     const PR = window.CapyDspPresets, nm = (n) => PR ? PR.nameOf(n) : `音效 ${n}`;
-    $('cdSlots').innerHTML = [1, 2, 3, 4, 5, 6].map(n => `<button class="btn sm ${S.slot === n ? 'primary' : 'ghost'}" data-n="${n}" title="${A().esc(nm(n))}">${n}. ${A().esc(nm(n)).slice(0, 6)}</button>`).join('')
-      + `<button class="btn sm wide" id="cdPm" style="grid-column:1/-1">🎚 管理 6 組音效（切換・存入・複製・比較）</button>`;
+    $('cdSlots').innerHTML = P.SLOTS.map(n => `<button class="btn sm ${S.slot === n ? 'primary' : 'ghost'}" data-n="${n}" title="${A().esc(nm(n))}">${n}. ${A().esc(nm(n)).slice(0, 6)}</button>`).join('')
+      + `<button class="btn sm wide" id="cdPm" style="grid-column:1/-1">🎚 管理 ${P.SLOTS.length} 組音效（切換・存入${P.caps.peek ? '・複製・比較' : ''}）</button>`;
     $('cdSlots').querySelectorAll('button[data-n]').forEach(b => b.onclick = () => PR ? PR.use(+b.dataset.n) : null);
     $('cdPm').onclick = () => PR && PR.open();
+  }
+  // 品牌切換：每個品牌的設定分開存，切換時重新載入
+  function brandDialog() {
+    const cur = BR.id;
+    A().modal('選擇 DSP 品牌', `<p class="note">兩台不同品牌的 DSP 各自保存設定（聲道名稱、喇叭角色、風格、音效組名稱），切換不會互相影響。</p>
+      <div class="brandpick">${(BR.LIST || []).map(b => `<button class="bpdev ${b.id === cur ? 'hot' : ''}" data-b="${b.id}"><b>${A().esc(b.name)}${b.id === cur ? '　✓ 使用中' : ''}</b><span>${A().esc(b.sub)}</span></button>`).join('')}</div>`, [['取消']]);
+    document.querySelectorAll('.brandpick [data-b]').forEach(b => b.onclick = async () => {
+      if (b.dataset.b === cur) { $('modal').hidden = true; return; }
+      try { await clearSolo(); if (P.connected()) await P.disconnect(); } catch {}
+      BR.set(b.dataset.b);
+    });
   }
   function saveDialog() {
     if (!P.connected()) return A().toast('請先連線', true);
@@ -416,14 +458,32 @@
   }
   async function doSave(slot) {
     await clearSolo();
+    const n = S.ch.length;
     st.msg = `儲存到音效 ${slot}…`; updStatus();
-    const ok = await P.saveSlot(S.ch, slot);
-    // 讀回比對
-    let same = 0;
-    for (let i = 0; i < 10; i++) { const t = await P.read(3, i, 0xAB, slot); if (t && t.len === 296 && Array.from(t.data).join() === Array.from(P.buildTable(S.ch[i])).join()) same++; }
-    st.msg = ''; S.slot = slot; save(); render();
-    A().modal(same === 10 ? '儲存完成 ✅' : '儲存結果', `<p>送出 ${ok} / 10 個聲道，讀回比對一致 ${same} / 10。</p>${same === 10 ? '<p>熄火再發動後，打開這裡按「↻ 讀取」，確認設定還在。</p>' : '<p class="note warn">有部分聲道沒有確認成功，請按「通訊紀錄」截圖給 Claude。</p>'}`, [['好']]);
+    let ok = await P.saveSlot(S.ch, slot);
+    st.msg = `確認音效 ${slot} 有存進去…`; updStatus();
+    let same = ok ? await P.verifySlot(S.ch, slot) : 0;
+    // 有聲道沒存進去：只把那幾個聲道再存一次（第一次存到沒用過的音效組常常需要多一點時間）
+    if (same < n) {
+      st.msg = `重新儲存沒成功的聲道…`; updStatus();
+      const only = P.lastBad && P.lastBad.length && P.lastBad.length < n ? P.lastBad.slice() : null;
+      await P.saveSlot(S.ch, slot, only);
+      same = await P.verifySlot(S.ch, slot);
+      ok = Math.max(ok, same);
+    }
+    st.msg = ''; if (same === n) S.slot = slot; save(); render();
+    const bad = (P.lastBad || []).map(i => 'CH' + (i + 1)).join('、');
+    A().modal(same === n ? '儲存完成 ✅' : '儲存結果', `<p>送出 ${ok} / ${n} 個聲道，讀回比對一致 ${same} / ${n}。</p>${same === n ? '<p>熄火再發動後，打開這裡按「↻ 讀取」，確認設定還在。</p>'
+      : `<p class="note warn">${bad || '部分聲道'} 沒有確認存進音效 ${slot}。可以按「再存一次」；還是不行的話按「匯出紀錄」把檔案傳給 Claude。</p>`}`,
+      same === n ? [['好']] : [['再存一次', () => { doSave(slot); }], ['匯出紀錄', () => { exportLog(`save-slot${slot}`); return true; }], ['關閉']]);
     return same;
+  }
+  // 通訊紀錄存成檔案（手機：下載／CapyDSP；電腦：桌面）
+  async function exportLog(tag) {
+    const t = new Date(), p2 = (x) => String(x).padStart(2, '0');
+    const name = `CapyEQ-log-${tag || 'dsp'}-${t.getFullYear()}${p2(t.getMonth() + 1)}${p2(t.getDate())}-${p2(t.getHours())}${p2(t.getMinutes())}.txt`;
+    const text = `${BR.info.name} ${S.devName || ''} via=${P.via}\n` + P.log.slice(-1500).map(e => `${new Date(e.t).toISOString()} ${e.dir} ${e.note} ${e.hex}`).join('\n');
+    try { const where = window.capy && window.capy.saveDesktop ? await window.capy.saveDesktop(name, text) : name; A().toast('已存：' + where); } catch (e) { A().toast('存檔失敗：' + e.message, true); }
   }
   async function importDsps() {
     const f = $('cdFile').files[0]; $('cdFile').value = ''; if (!f) return;
@@ -433,7 +493,7 @@
       S.header = d.header; save(); render();
       A().modal('已匯入設定檔', `<p>${A().esc(f.name)}（${A().esc(d.name)}）已載入畫面。</p><p>要現在寫入 DSP 嗎？（約 20 秒）</p>`, [['寫入 DSP', async () => {
         if (!P.connected()) return A().toast('請先連線', true);
-        for (let i = 0; i < 10; i++) { st.msg = `寫入 CH${i + 1}…`; updStatus(); await sendChannelAll(i); }
+        for (let i = 0; i < S.ch.length; i++) { st.msg = `寫入 CH${i + 1}…`; updStatus(); await sendChannelAll(i); }
         st.msg = ''; updStatus(); A().toast('已寫入 DSP，記得按「儲存到 DSP」');
       }], ['先不要']]);
     } catch (e) { A().toast('匯入失敗：' + e.message, true); }

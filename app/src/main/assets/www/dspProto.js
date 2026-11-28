@@ -10,6 +10,8 @@
   const hex = (u8) => Array.from(u8, x => x.toString(16).padStart(2, '0')).join(' ');
   const sleep = (ms) => new Promise(r => setTimeout(r, ms));
   const P = {
+    brand: 'qys', label: '全音素', CH: 10, SLOTS: [1, 2, 3, 4, 5, 6], EQMAX: 20, VOLMAX: 0,
+    caps: { peek: true, diag: true, files: true, usb: true, input: true },
     h: null, rx: [], waiters: [], log: [], onLog: null, busy: Promise.resolve(), devName: '',
 
     frame(cmd, slot, type, ch, idx, payload) {
@@ -52,16 +54,21 @@
     },
     // 一次只處理一筆，等 DSP 確認（或逾時）再送下一筆
     _q(fn) { const p = this.busy.then(fn, fn); this.busy = p.catch(() => {}); return p; },
-    write(type, ch, idx, payload, note, slot = 0) {
+    write(type, ch, idx, payload, note, slot = 0, waitMs = 0) {
       return this._q(async () => {
         if (!this.h) { this._log('err', null, '未連線：' + note); return false; }
         const f = this.frame(0xB3, slot, type, ch, idx, payload);
-        const ack = this._wait(m => m.cmd === 0x64 && m.type === type && m.ch === ch && m.idx === idx, 600);
-        try { await this._send(f); } catch (e) { this._log('err', null, e.message); return false; }
-        this._log('out', f, note);
-        const a = await ack;
-        if (!a) this._log('warn', null, '沒有收到確認：' + note);
-        return !!a;
+        // 藍牙的回覆比 USB 慢：等久一點；沒收到確認就重送一次（同一筆設定重送不會有副作用）
+        const ms = waitMs || (this.via === 'ble' ? 1500 : 600);
+        for (let t = 0; t < 2; t++) {
+          const ack = this._wait(m => m.cmd === 0x64 && m.type === type && m.ch === ch && m.idx === idx, t ? ms * 2 : ms);
+          try { await this._send(f); } catch (e) { this._log('err', null, e.message); return false; }
+          this._log('out', f, t ? note + '（重送）' : note);
+          if (await ack) return true;
+        }
+        this._log('warn', null, '沒有收到確認：' + note);
+        this.missed = (this.missed || 0) + 1;
+        return false;
       });
     },
     read(type, ch, idx, slot = 0, ms = 1200) {
@@ -93,6 +100,7 @@
     async connectAndroid(address) {
       const B = window.AndroidBle; if (!B) throw new Error('這個環境沒有藍牙');
       const ev = window.__ble = window.__ble || {};
+      if (B.setProfiles) B.setProfiles(JSON.stringify([[this.BLE.svc, this.BLE.tx, this.BLE.rx]]), 244);
       const ok = await new Promise((res) => { ev.onState = (st, msg) => { if (st === 'ready') res(true); else if (st === 'error' || st === 'disconnected') { res(false); if (st === 'disconnected' && this.h && this.h.android) { this.h = null; this._log('info', null, '藍牙已中斷'); if (this.onDrop) this.onDrop(); } else if (msg) this._log('err', null, msg); } }; B.connect(address); setTimeout(() => res(false), 15000); });
       if (!ok) { try { B.disconnect(); } catch {} throw new Error('藍牙連線失敗：確認 DSP 有電、手機的微信小程式已關閉'); }
       ev.onData = (hx) => this._onReport(Uint8Array.from(hx.split(' ').filter(Boolean).map(h => parseInt(h, 16))));
@@ -184,9 +192,15 @@
       return this.write(4, 0x90, 0, p, '系統（輸入源 / 總音量）');
     },
     // 存到 DSP 的音效槽（1–6）：每個聲道送出完整 296 bytes
-    async saveSlot(chs, slot) {
+    // 存進音效組：DSP 要寫進記憶體，第一次存到「從來沒用過」的那一組（例如音效 3、4）要先清除，會比較久
+    async saveSlot(chs, slot, only) {
       let ok = 0;
-      for (let i = 0; i < chs.length; i++) if (await this.write(3, i, 0, this.buildTable(chs[i]), `儲存 CH${i + 1} 到音效 ${slot}`, slot)) ok++;
+      const wait = this.via === 'ble' ? 4000 : 2500;
+      for (let i = 0; i < chs.length; i++) {
+        if (only && !only.includes(i)) { ok++; continue; }
+        if (await this.write(3, i, 0, this.buildTable(chs[i]), `儲存 CH${i + 1} 到音效 ${slot}`, slot, wait)) ok++;
+        await sleep(this.via === 'ble' ? 120 : 30); // 讓 DSP 寫完再送下一個聲道
+      }
       return ok;
     },
     // 讀取某個音效槽的內容，但不切換（原廠「文件」按鈕就是這樣讀 6 組音效）
@@ -196,6 +210,24 @@
       return out;
     },
     async saveTables(chs, slot) { return this.saveSlot(chs, slot); },
+    // 存完讀回比對（每個聲道 296 bytes 完全一樣才算）
+    // 讀回比對；不一樣的聲道等一下再讀一次（DSP 可能還在寫），還是不一樣就把差在哪些位置記到紀錄
+    async verifySlot(chs, slot) {
+      await sleep(this.via === 'ble' ? 600 : 200);
+      const bad = [];
+      for (let i = 0; i < chs.length; i++) if (!(await this._same(chs, i, slot, false))) bad.push(i);
+      if (bad.length) { await sleep(1500); for (const i of bad.slice()) if (await this._same(chs, i, slot, true)) bad.splice(bad.indexOf(i), 1); }
+      this.lastBad = bad;
+      return chs.length - bad.length;
+    },
+    async _same(chs, i, slot, report) {
+      const want = this.buildTable(chs[i]), t = await this.read(3, i, 0xAB, slot, this.via === 'ble' ? 2500 : 1200);
+      if (!t) { if (report) this._log('warn', null, `音效 ${slot} CH${i + 1}：讀不到（DSP 沒有回覆）`); return false; }
+      if (t.len !== 296) { if (report) this._log('warn', null, `音效 ${slot} CH${i + 1}：讀回長度 ${t.len}（應該是 296）`); return false; }
+      const diff = []; for (let k = 0; k < 296; k++) if (t.data[k] !== want[k]) diff.push(k);
+      if (diff.length && report) this._log('warn', null, `音效 ${slot} CH${i + 1}：有 ${diff.length} 個位置不一樣，例如 ` + diff.slice(0, 6).map(k => `第 ${k} 個 寫入 ${want[k].toString(16).padStart(2, '0')} 讀回 ${t.data[k].toString(16).padStart(2, '0')}`).join('、'));
+      return !diff.length;
+    },
     async loadSlot(slot) { // 切換音效：DSP 會載入並回傳該音效的資料
       const out = [];
       for (let ch = 0; ch < 10; ch++) { const r = await this.read(3, ch, 0x00, slot); out.push(r && r.len === 296 ? this.parseTable(r.data) : null); }

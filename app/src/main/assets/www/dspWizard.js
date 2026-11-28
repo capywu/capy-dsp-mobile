@@ -15,9 +15,10 @@
   const tName = (k) => (TYPES.find(t => t.k === k) || {}).n || '';
   const sideOf = (pos) => /左/.test(pos) ? 'L' : /右/.test(pos) ? 'R' : 'C';
   const STEPS = [['prep', '準備與備份'], ['roles', '喇叭設定'], ['xo', '分頻'], ['auto', '一鍵自動量測'], ['result', '校正結果'], ['stage', '音場定位'], ['style', '聲音風格'], ['tone', '盲聽微調'], ['done', '儲存完成']];
+  const WKEY = window.CapyBrand ? window.CapyBrand.key('capyeq.dspwiz') : 'capyeq.dspwiz';
   const store = {
-    get() { try { return JSON.parse(localStorage.getItem('capyeq.dspwiz')) || {}; } catch { return {}; } },
-    set(v) { try { localStorage.setItem('capyeq.dspwiz', JSON.stringify(v)); } catch {} },
+    get() { try { return JSON.parse(localStorage.getItem(WKEY)) || {}; } catch { return {}; } },
+    set(v) { try { localStorage.setItem(WKEY, JSON.stringify(v)); } catch {} },
   };
   let W = Object.assign({ step: 0, src: 'bt', seat: 'driver', dist: {}, target: 'warm', levelRes: null, polRes: null, eqRes: null, tone: { bass: 0, voice: 0, treble: 0 }, backup: '' }, store.get());
   const persist = () => store.set(W);
@@ -63,9 +64,9 @@
         <div><span>3</span>量測用：筆電用<b>藍牙連到車機</b>（跟平常放音樂一樣），車機切到藍牙音源</div>
         <div><span>4</span>筆電放在<b>駕駛座頭部的位置</b>（麥克風朝前），量測時車內保持安靜、關冷氣風扇</div>
       </div>
-      <div class="wcard"><b>測試音怎麼送進 DSP</b><div class="seg" id="dwSrc"><button data-v="bt">藍牙連車機（推薦）</button><button data-v="aux">AUX 線接 DSP</button><button data-v="none">不量測</button></div>
+      <div class="wcard"><b>測試音怎麼送進 DSP</b><div class="seg" id="dwSrc"><button data-v="bt">藍牙連車機（推薦）</button>${P().caps.input ? '<button data-v="aux">AUX 線接 DSP</button>' : ''}<button data-v="none">不量測</button></div>
         <p class="note" id="dwSrcNote"></p></div>
-      <div class="wcard"><b>連線並備份目前的設定</b><p class="note">精靈開始前，先把 DSP 裡的 <b>6 組音效</b>全部讀出來，各存一份原廠格式（.dsps）到桌面。萬一調壞了，可以用「匯入原廠設定檔」還原。</p>
+      <div class="wcard"><b>連線並備份目前的設定</b><p class="note">${P().caps.files ? '精靈開始前，先把 DSP 裡的 <b>6 組音效</b>全部讀出來，各存一份原廠格式（.dsps）到桌面。萬一調壞了，可以用「匯入原廠設定檔」還原。' : '精靈開始前，先把 DSP <b>目前這組音效</b>讀出來存一份備份。建議精靈的結果存到<b>另一組</b>音效，原本的就不會被蓋掉。'}</p>
         <button class="btn primary" id="dwBk">${C().connected() ? '讀取並備份' : '連線、讀取並備份'}</button> <span class="note" id="dwBkMsg">${W.backup ? '已備份：' + esc(W.backup) : ''}</span></div>`;
     const notes = { aux: '量測時精靈會自動把 DSP 的輸入切到 AUX，結束後切回原本的。筆電的音訊輸出請選「耳機」。', bt: '筆電用藍牙連到車機（跟平常放音樂一樣），車機切到藍牙音源。測試聲會走「車機 → DSP → 喇叭」，就是你平常聽音樂的路徑。量測時：①車機音量開到平常聽的大小 ②車機自己的 EQ／重低音／響度先關掉或歸零（讓 DSP 來調） ③筆電的音訊輸出要選車機的藍牙。精靈會在量測期間持續送出聽不到的訊號，讓藍牙不斷線。', none: '跳過所有麥克風量測：音量平衡、極性、EQ 會改用估算和耳朵調整。' };
     const segs = () => { $('dwSrc').querySelectorAll('button').forEach(x => x.classList.toggle('on', x.dataset.v === W.src)); $('dwSrcNote').textContent = notes[W.src]; };
@@ -74,8 +75,8 @@
       $('dwBk').disabled = true; $('dwBkMsg').textContent = '讀取中…';
       if (!C().connected()) await C().connect(); else await C().readAll();
       if (!C().connected()) { $('dwBk').disabled = false; $('dwBkMsg').textContent = '連線失敗'; return; }
-      $('dwBkMsg').textContent = '備份 6 組音效中…（約 10 秒）';
-      try { const files = await window.CapyDspPresets.backupAll('DSP備份'); W.backup = files.length ? `${files.length} 個檔案在桌面（${files[0].split(/[\\/]/).pop().replace(/-音效\d\.dsps$/, '')}-音效1~6）` : '備份失敗'; }
+      $('dwBkMsg').textContent = P().caps.files ? '備份 6 組音效中…（約 10 秒）' : '備份中…';
+      try { const files = await window.CapyDspPresets.backupAll('DSP備份'); W.backup = !files.length ? '備份失敗' : files.length === 1 ? `${window.AndroidBle ? '下載／CapyDSP' : '桌面'}：${files[0].split(/[\\/]/).pop()}` : `${files.length} 個檔案在桌面（${files[0].split(/[\\/]/).pop().replace(/-音效\d\.dsps$/, '')}-音效1~6）`; }
       catch (e) { W.backup = '備份失敗：' + e.message; }
       W.origSlot = S().slot; W.origCur = window.CapyDspPresets.current();
       persist(); $('dwBkMsg').textContent = '已備份：' + W.backup; $('dwBk').disabled = false;
@@ -244,9 +245,9 @@
   // 只讓指定的聲道發聲（其他暫時靜音），不改 DSP 裡記住的開關
   async function only(list) {
     const S0 = S().ch;
-    for (let j = 0; j < 10; j++) { const on = list.includes(j) && S0[j].on; await P().writeChan(j, { ...S0[j], on }); }
+    for (let j = 0; j < S0.length; j++) { const on = list.includes(j) && S0[j].on; await P().writeChan(j, { ...S0[j], on }); }
   }
-  async function restoreAll() { for (let j = 0; j < 10; j++) await C().sendChan(j); }
+  async function restoreAll() { for (let j = 0; j < S().ch.length; j++) await C().sendChan(j); }
   function meterCard() {
     return `<div class="wcard"><div class="mrow"><b>麥克風</b><div class="meter big"><div id="dwMeter"></div></div><span class="note" id="dwMeterTxt"></span>
       <div class="spacer"></div><span class="note">測試音大小</span><input type="range" id="dwLvl" min="-40" max="-6" step="1" value="${W.lvl ?? -18}" style="width:140px"><button class="btn sm" id="dwTest">▶ 試播</button></div>
@@ -470,7 +471,7 @@
     const rear = /後/.test(S().ch[i].role.pos || ''), sp = (W.style && STYLES[W.style.id] && STYLES[W.style.id].space && rear) ? STYLES[W.style.id].space : null;
     const extra = FQ.map((f, k) => st[k] + (sp ? sp.rearTilt(f) : 0));
     const tone = (k) => [0, 1, 30].includes(k);
-    if (!W.plan && W.baseRaw && W.baseRaw[i]) { // 沒跑過精靈：原本的 EQ 頻段完全保留，風格疊在上面
+    if (!usePlan() && W.baseRaw && W.baseRaw[i]) { // 基底是一組既有的 EQ：原本的頻段完全保留，風格疊在上面
       const sg = fitBands(extra);
       return W.baseRaw[i].map((e, k) => {
         if (tone(k)) return null;
@@ -479,7 +480,7 @@
         return e.g === 0 && sg[k] !== 0 ? { f: FQ[k], qi: 28, t: 0, g } : { f: e.f, qi: e.qi, t: e.t, g };
       });
     }
-    const cal = (W.plan && W.plan.eq[i]) || FQ.map(() => 0);
+    const cal = (usePlan() && W.plan.eq[i]) || FQ.map(() => 0);
     const g = fitBands(FQ.map((f, k) => cal[k] + extra[k]));
     return g.map((v, k) => tone(k) ? null : { f: FQ[k], g: v, qi: 28, t: 0 });
   }
@@ -491,7 +492,28 @@
       if (e.g === nb.g && e.f === nb.f && e.qi === nb.qi && e.t === nb.t) continue;
       Object.assign(e, nb); await C().sendBand(i, k); if (onProg) onProg();
     }
+    markOut(i);
   }
+  // ---------- 記錄 Capy 最後寫進每個聲道的 EQ，以及其中「風格加上去的量」 ----------
+  // 下次套風格時：DSP 上的 EQ 跟記錄一樣 → 用同一個基底（不會疊加）；不一樣（換了音效組、別台裝置改過）→ 重新判斷
+  const TONE = [0, 1, 30];
+  const sigOf = (c) => c.eq.map((e, k) => TONE.includes(k) ? '' : `${e.f},${e.qi},${e.t},${e.g}`).join('|');
+  const usePlan = () => !!(W.plan && W.plan.eq && W.baseSrc !== 'raw');
+  function baseBands(i) { // 目前基底（頻段物件）
+    const FQ = C().FREQS;
+    if (usePlan()) return FQ.map((f, k) => ({ f, qi: 28, t: 0, g: (W.plan.eq[i] || [])[k] || 0 }));
+    if (W.baseRaw && W.baseRaw[i]) return W.baseRaw[i].map(e => ({ ...e }));
+    return null;
+  }
+  function markOut(i) {
+    const c = S().ch[i], bb = baseBands(i);
+    W.out = W.out || {}; W.add = W.add || {};
+    W.out[i] = sigOf(c);
+    W.add[i] = c.eq.map((e, k) => TONE.includes(k) || !bb ? 0 : Math.round((e.g - bb[k].g) * 10) / 10);
+    persist();
+  }
+  const flatBands = () => C().FREQS.map(f => ({ f, qi: 28, t: 0, g: 0 }));
+  const liveBands = (c) => c.eq.map(e => ({ f: e.f, qi: e.qi, t: e.t, g: e.g }));
   function vResult(b) {
     if (needConn(b)) return;
     if (!W.auto) { b.innerHTML = `<h2>校正結果</h2><div class="askcard"><b>還沒有量測資料</b><p class="note">${W.src === 'none' ? '手動模式已經在上一步完成，可以直接下一步。' : '請先回上一步按「開始自動量測」。'}</p></div>`; return; }
@@ -529,7 +551,7 @@
         if (opt.pol) c.pol = !!p.pol[r.i];
         if (opt.vol) { c.vol = p.vol[r.i]; if (/後/.test(c.role.pos) && (W.rearDb ?? -4) <= -60) c.on = false; else c.on = true; }
         await C().sendChan(r.i); tick();
-        if (opt.eq) await sendEq(r.i, finalEq(r.i), tick);
+        if (opt.eq) { W.baseSrc = 'plan'; await sendEq(r.i, finalEq(r.i), tick); }
       }
       C().save(); W.applied = Date.now(); W.rearBase = null; persist();
       $('dwApMsg').textContent = '已套用 ✅ 可以按「驗證」量一次全部一起的結果';
@@ -657,7 +679,7 @@
     if ($('dwSoftXo')) $('dwSoftXo').onchange = () => { W.softXo = $('dwSoftXo').checked; persist(); };
     $('dwStyGo').onclick = async () => {
       $('dwStyGo').disabled = true;
-      try { const n = await applyStyle(W.style.id, W.style.amt, (t) => { $('dwStyMsg').textContent = t; }); $('dwStyMsg').textContent = `已套用「${STYLES[W.style.id].n}」✅（${n} 段 EQ）${W.xoSoftOn ? '，分頻已改柔。建議到「校正結果」按一次「驗證」，確認超低音銜接' : ''}`; }
+      try { const n = await applyStyle(W.style.id, W.style.amt, (t) => { $('dwStyMsg').textContent = t; }); if (n < 0) { $('dwStyMsg').textContent = '已取消'; return; } $('dwStyMsg').textContent = `已套用「${STYLES[W.style.id].n}」✅（${n} 段 EQ）${W.xoSoftOn ? '，分頻已改柔。建議到「校正結果」按一次「驗證」，確認超低音銜接' : ''}`; }
       finally { $('dwStyGo').disabled = false; }
     };
   }
@@ -665,21 +687,62 @@
   // 最後的 EQ ＝ 基底（精靈的校正結果；沒跑過精靈就用第一次套風格前的 EQ）＋ 風格 × 強度 ＋ 盲聽微調
   const styleChans = () => { const u = used(); return u.length ? u : S().ch.map((c, i) => ({ c, i })).filter(x => x.c.on); };
   function bandSum(c, f) { const D = A().D; return c.eq.reduce((s, e, k) => [0, 1, 30].includes(k) || !e.g ? s : s + D.response([{ type: ['PK', 'LSC', 'HSC'][e.t] || 'PK', freq: e.f, gain: e.g, q: e.t ? 0.707 : C().qOf(e.qi) }], f), 0); }
-  // 把現在每個聲道的 EQ 記下來當基底（扣掉目前套用中的風格）
+  // 把現在每個聲道的 EQ 記下來當基底：如果是 Capy 寫的，扣掉當時加上去的風格；不是的話原樣保留
   function setBaseFromCurrent() {
-    const FQ = C().FREQS, st = W.styleOn ? fitBands(styleCurve()) : FQ.map(() => 0);
-    W.base = {}; W.baseRaw = {};
+    W.baseRaw = {}; W.base = {};
     styleChans().forEach(({ c, i }) => {
-      // 扣掉目前套用中的風格，得到「沒有風格」的 EQ
-      W.baseRaw[i] = c.eq.map((e, k) => ({ f: e.f, qi: e.qi, t: e.t, g: Math.round((e.g - (W.styleOn && e.f === FQ[k] ? st[k] : 0)) * 10) / 10 }));
-      W.base[i] = FQ.map(f => Math.round(bandSum({ eq: W.baseRaw[i] }, f) * 2) / 2);
+      const mine = W.out && W.out[i] === sigOf(c) && W.add && W.add[i];
+      W.baseRaw[i] = liveBands(c).map((e, k) => ({ ...e, g: Math.round((e.g - (mine ? W.add[i][k] : 0)) * 10) / 10 }));
     });
-    persist();
+    W.baseSrc = 'raw'; persist();
   }
-  function baseInfo() { return W.plan ? 'calib' : W.baseRaw ? 'snapshot' : 'none'; }
+  function baseInfo() { return usePlan() ? 'calib' : W.baseRaw ? 'snapshot' : 'none'; }
+  const isFlat = (c) => c.eq.every((e, k) => TONE.includes(k) || !e.g);
+  // 套風格前先確認基底，回傳 false 代表使用者取消
+  async function resolveBase() {
+    const chans = styleChans(), slot = S().slot;
+    // 1. DSP 上的 EQ 就是這台裝置上次寫的 → 基底不變
+    if (W.out && chans.every(({ c, i }) => W.out[i] === sigOf(c))) return true;
+    // 1b. 舊版沒有記錄：DSP 上的 EQ 剛好等於「基底＋目前風格」→ 也是自己寫的
+    if (!W.out && W.styleOn && W.style && STYLES[W.style.id] && (usePlan() || W.baseRaw) && chans.every(({ c, i }) => { if (!usePlan() && !(W.baseRaw && W.baseRaw[i])) return false; const fe = finalEq(i); return fe.every((nb, k) => !nb || (Math.abs(c.eq[k].g - nb.g) < 0.06 && c.eq[k].f === nb.f)); })) { chans.forEach(({ i }) => markOut(i)); return true; }
+    // 2. 是這台裝置存進這組音效的 → 用當時的基底
+    const meta = window.CapyDspPresets && window.CapyDspPresets._meta && window.CapyDspPresets._meta(), m = meta && meta[slot] && meta[slot].sty;
+    if (m && chans.every(({ c, i }) => m.out[i] === sigOf(c))) {
+      W.baseRaw = JSON.parse(JSON.stringify(m.base)); W.baseSrc = 'raw';
+      W.out = { ...m.out }; W.add = JSON.parse(JSON.stringify(m.add)); persist(); return true;
+    }
+    // 3. 只手動改了幾段 → 保留手動的修改，扣掉上次的風格
+    if (W.out && W.add && chans.every(({ c, i }) => W.add[i] && c.eq.filter((e, k) => !TONE.includes(k) && W.out[i] && W.out[i].split('|')[k] !== `${e.f},${e.qi},${e.t},${e.g}`).length <= 6)) {
+      setBaseFromCurrent(); return true;
+    }
+    // 4. 全平的 → 直接當基底
+    if (chans.every(({ c }) => isFlat(c))) { W.baseRaw = {}; chans.forEach(({ i }) => { W.baseRaw[i] = flatBands(); }); W.baseSrc = 'raw'; persist(); return true; }
+    // 5. 不認得的 EQ（另一台裝置套過風格、安裝店調的…）→ 問使用者
+    const opts = Object.entries(STYLES).filter(([k]) => k !== 'custom').map(([k, st]) => `<option value="${k}">${esc(st.n)}</option>`).join('');
+    return await new Promise(res => A().modal('這組音效原本就有 EQ',
+      `<p>這組 EQ 不是這台${window.AndroidBle ? '手機' : '電腦'}寫的（可能是安裝店調的，或在另一台裝置套過風格）。直接套上去可能會<b>重複疊加</b>。</p>
+       <div class="basepick">
+        <label class="chk"><input type="radio" name="bp" value="keep" checked> <b>保留這組 EQ</b>，風格加在上面（安裝店調的選這個）</label>
+        <label class="chk"><input type="radio" name="bp" value="sub"> 之前套過 <select id="bpSty">${opts}</select> 強度 <select id="bpAmt">${[150, 120, 100, 80, 60, 40].map(v => `<option ${v === 100 ? 'selected' : ''}>${v}</option>`).join('')}</select>% ，先扣掉再換</label>
+        ${W.plan && W.plan.eq ? `<label class="chk"><input type="radio" name="bp" value="plan"> 改回<b>調音精靈的校正結果</b>，再加上風格</label>` : ''}
+        <label class="chk"><input type="radio" name="bp" value="zero"> <b>EQ 全部歸零</b>，只留新的風格</label></div>`,
+      [['繼續', () => {
+        const v = (document.querySelector('input[name=bp]:checked') || {}).value || 'keep';
+        if (v === 'plan') { W.baseSrc = 'plan'; W.out = null; W.add = null; persist(); return res(true); }
+        W.baseRaw = {}; W.baseSrc = 'raw';
+        if (v === 'zero') chans.forEach(({ i }) => { W.baseRaw[i] = flatBands(); });
+        else if (v === 'sub') {
+          const prev = W.style; W.style = { id: $('bpSty').value, amt: +$('bpAmt').value };
+          const sg = fitBands(styleCurve());
+          chans.forEach(({ c, i }) => { W.baseRaw[i] = liveBands(c).map((e, k) => ({ ...e, g: TONE.includes(k) ? e.g : Math.round((e.g - (e.f === C().FREQS[k] ? sg[k] : 0)) * 10) / 10 })); });
+          W.style = prev;
+        } else chans.forEach(({ c, i }) => { W.baseRaw[i] = liveBands(c); });
+        W.out = null; W.add = null; persist(); res(true);
+      }], ['取消', () => res(false)]]));
+  }
   async function applyStyle(id, amt, onMsg) {
     if (!C().connected()) { A().toast('請先連線 DSP', true); return 0; }
-    if (!W.plan && !W.baseRaw) setBaseFromCurrent(); // 第一次：保留目前的 EQ（例如安裝店調的），風格加在上面
+    if (!(await resolveBase())) return -1;
     W.style = { id, amt }; W.styleOn = true; persist();
     const sp = STYLES[id].space; let n = 0;
     for (const { c, i } of styleChans()) {
@@ -694,6 +757,28 @@
     }
     await applySoftXo(id, onMsg);
     C().save(); persist(); return n;
+  }
+  // 全聲道 EQ 歸零：所有聲道 31 段全部 0 dB，取消風格（哥德堡的後門、柔鬆蓬的分頻恢復），之後套風格以「平的」為基底
+  async function resetAllEq(onMsg) {
+    if (!C().connected()) { A().toast('請先連線 DSP', true); return 0; }
+    let n = 0; const FQ = C().FREQS;
+    for (let i = 0; i < S().ch.length; i++) {
+      const c = S().ch[i]; if (onMsg) onMsg(`歸零 CH${i + 1}…`);
+      for (let k = 0; k < 31; k++) { const e = c.eq[k]; if (!e.g && e.f === FQ[k] && e.qi === 28 && !e.t) continue; Object.assign(e, { f: FQ[k], qi: 28, t: 0, g: 0 }); await C().sendBand(i, k); n++; }
+      if (W.rearBase && i in W.rearBase) { c.delay = W.rearBase[i].delay; c.vol = W.rearBase[i].vol; await C().sendChan(i); }
+    }
+    W.rearBase = null; W.styleOn = false; W.tone = null;
+    await applySoftXo('none', onMsg);
+    W.baseRaw = {}; S().ch.forEach((c, i) => { W.baseRaw[i] = flatBands(); }); W.baseSrc = 'raw';
+    W.out = {}; W.add = {}; S().ch.forEach((c, i) => { W.out[i] = sigOf(c); W.add[i] = FQ.map(() => 0); });
+    C().save(); persist(); return n;
+  }
+  // 存進音效組時，記下這組的基底（之後切回來再套風格不會疊加）
+  function slotRecord() {
+    if (!W.out) return null;
+    const chans = styleChans(); if (!chans.every(({ c, i }) => W.out[i] === sigOf(c))) return null;
+    const base = {}; chans.forEach(({ i }) => { base[i] = baseBands(i); });
+    return { base, out: { ...W.out }, add: JSON.parse(JSON.stringify(W.add || {})), style: W.styleOn ? W.style : null };
   }
   // 「柔鬆蓬」可選：超低音的低通、門板的高通改成 12 dB 貝塞爾（重疊多一點，低頻更蓬）；換風格或取消勾選時恢復原本的分頻
   const xoTargets = () => styleChans().filter(({ c }) => {
@@ -776,13 +861,13 @@
     if (needConn(b)) return;
     const list = used(), PR = window.CapyDspPresets;
     const blank = PR.blankSlots(), orig = (W.origCur && W.origCur[0]) || W.origSlot || S().slot;
-    const sug = W.saveSlot || blank.find(n => n !== orig) || [1, 2, 3, 4, 5, 6].find(n => n !== orig);
+    const sug = W.saveSlot || blank.find(n => n !== orig) || P().SLOTS.find(n => n !== orig);
     b.innerHTML = `<h2>儲存完成</h2>
       <table class="wt full"><tr><th>聲道</th><th>喇叭</th><th>分頻</th><th>延遲</th><th>音量</th><th>相位</th></tr>
       ${list.map(({ c, i }) => `<tr><td>CH${i + 1} ${esc(c.role.pos)}</td><td>${tName(c.role.type)}</td><td class="note">${c.xo.hf > 20 ? c.xo.hf : '—'} / ${c.xo.lf < 20000 ? c.xo.lf : '—'} Hz</td><td>${fmt(c.delay / 48, 3)} ms</td><td>${c.vol} dB</td><td>${c.pol ? '反相' : '正相'}</td></tr>`).join('')}</table>
       <div class="wcard"><b>存進 DSP 的哪一組音效？</b>
-        <p class="note">DSP 可以存 6 組音效。建議存到<b>另一組</b>（不要蓋掉原本的「${esc(PR.nameOf(orig))}」），這樣可以隨時切換，比較調音前後的差別。</p>
-        <div class="mrow">存到 <select id="dwSlot">${[1, 2, 3, 4, 5, 6].map(n => `<option value="${n}" ${n === sug ? 'selected' : ''}>${esc(PR.nameOf(n))}${n === orig ? '（調音前的設定）' : blank.includes(n) ? '（空白）' : ''}</option>`).join('')}</select>
+        <p class="note">DSP 可以存 ${P().SLOTS.length} 組音效。建議存到<b>另一組</b>（不要蓋掉原本的「${esc(PR.nameOf(orig))}」），這樣可以隨時切換，比較調音前後的差別。</p>
+        <div class="mrow">存到 <select id="dwSlot">${P().SLOTS.map(n => `<option value="${n}" ${n === sug ? 'selected' : ''}>${esc(PR.nameOf(n))}${n === orig ? '（調音前的設定）' : blank.includes(n) ? '（空白）' : ''}</option>`).join('')}</select>
         名稱 <input id="dwSlotName" maxlength="16" value="${esc(W.slotName || 'Capy 調音 ' + new Date().toLocaleDateString('zh-TW', { month: 'numeric', day: 'numeric' }))}" style="width:150px"></div>
         <p class="note warn" id="dwSlotWarn"></p>
         <button class="btn primary" id="dwSave">儲存到 DSP</button> <button class="btn ghost" id="dwExp">另存設定檔（.dsps）</button></div>
@@ -797,11 +882,11 @@
       $('dwSave').disabled = true;
       const same = await PR.saveTo(n, '調音精靈');
       $('dwSave').disabled = false;
-      if (same === 10) { W.savedSlot = n; persist(); vDone(b); }
+      if (same === S().ch.length) { W.savedSlot = n; persist(); vDone(b); }
     };
     $('dwExp').onclick = () => C().exportDsps();
     if ($('dwOld')) { $('dwOld').onclick = () => PR.use(orig, true).then(() => A().toast('現在是：調音前')); $('dwNew').onclick = () => PR.use(W.savedSlot, true).then(() => A().toast('現在是：調音後')); }
   }
 
-  window.CapyDspWizard = { open, go, _W: () => W, applySoftXo, makePlan, finalEq, styleCurve, STYLES, _MEAS: MEAS, applyStyle, setBaseFromCurrent, baseInfo, persist: () => persist() };
+  window.CapyDspWizard = { open, go, _W: () => W, applySoftXo, makePlan, finalEq, styleCurve, STYLES, _MEAS: MEAS, applyStyle, setBaseFromCurrent, baseInfo, resetAllEq, slotRecord, persist: () => persist() };
 })();
