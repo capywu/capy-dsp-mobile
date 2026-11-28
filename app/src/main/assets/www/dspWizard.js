@@ -619,13 +619,16 @@
     ref: { n: '車用參考（校正後）', d: '精靈校正好的平衡聲音，什麼都不加。', bands: [] },
     dynaudio: { p: 'dynaudio' }, bw: { p: 'bw' }, kef: { p: 'kef' },
     gothenburg: { p: 'gothenburg', d2: '車上沒有殘響效果器，改用「後門延後＋高頻收柔」模擬音樂廳的空間感（需要有後門喇叭）。', space: { rearExtraMs: 8, rearDb: 1, rearTilt: (f) => -3 / (1 + Math.pow(4000 / f, 2)) } },
+    soft: { p: 'soft', d2: '車上版：車室本身會放大低頻，100 Hz 低架改成 +1.5 dB；後門比校正值大 2 dB，聲音比較散開、有包圍感。想更蓬的話，到 DSP 面板把超低音和門板的分頻改成 12 dB 貝塞爾。',
+      carBands: [{ type: 'LSC', freq: 100, gain: 1.5, q: 0.7 }, { type: 'PK', freq: 200, gain: 2, q: 0.8 }, { type: 'PK', freq: 350, gain: -1, q: 1.5 }, { type: 'PK', freq: 1200, gain: -1, q: 1 }, { type: 'PK', freq: 3000, gain: -2, q: 1 }, { type: 'HSC', freq: 8000, gain: -2, q: 0.7 }, { type: 'HSC', freq: 14000, gain: 1, q: 0.7 }],
+      space: { rearExtraMs: 0, rearDb: 2, rearTilt: () => 0 } },
     vocal: { p: 'vocal' },
     custom: { n: '用 Capy EQ 目前的曲線', d: '把首頁調好的 EQ（快速調音＋EQ 頻段）帶到車上。' },
   };
   Object.values(STYLES).forEach(s => { if (s.p) { const p = (window.CAPY_PRESETS || []).find(x => x.id === s.p); if (p) { s.n = p.name; s.d = p.desc; s.bands = p.bands; } } });
   function styleCurve() {
     const FQ = C().FREQS, st = W.style || { id: 'ref', amt: 100 }, s = STYLES[st.id] || STYLES.ref, D = A().D;
-    const bands = st.id === 'custom' ? A().effective().filter(x => !x.ch || x.ch === 'A') : (s.bands || []);
+    const bands = st.id === 'custom' ? A().effective().filter(x => !x.ch || x.ch === 'A') : (s.carBands || s.bands || []);
     return FQ.map(f => D.response(bands, f) * (st.amt ?? 100) / 100);
   }
   function vStyle(b) {
@@ -634,6 +637,7 @@
     const rear = used().filter(x => /後/.test(x.c.role.pos));
     b.innerHTML = `<h2>聲音風格</h2><p>校正好之後，在上面加一層你喜歡的音色。選一個風格，按「套用」，用車機放熟悉的音樂聽。</p>
       <div class="stylegrid">${Object.entries(STYLES).map(([k, s]) => `<div class="stc ${W.style.id === k ? 'on' : ''}" data-k="${k}"><b>${esc(s.n)}</b><span>${esc(s.d || '')}</span>${s.d2 ? `<span class="note">🚗 ${esc(s.d2)}${!rear.length && s.space ? '（你的設定沒有後門，只會套用音色）' : ''}</span>` : ''}<canvas width="220" height="40"></canvas></div>`).join('')}</div>
+      ${W.style.id === 'soft' ? `<label class="chk softxo"><input type="checkbox" id="dwSoftXo" ${W.softXo !== false ? 'checked' : ''}> 分頻也改柔：超低音和門板改成 12 dB 貝塞爾（低頻更蓬）。換別的風格會自動恢復原本的分頻。</label>` : ''}
       <div class="wcard"><div class="mrow"><b>強度</b><input type="range" id="dwAmt" min="0" max="150" step="10" value="${W.style.amt}" style="width:240px"><b id="dwAmtV">${W.style.amt}%</b><div class="spacer"></div>
         <button class="btn primary" id="dwStyGo">套用這個風格</button><span class="note" id="dwStyMsg"></span></div>
         <p class="note">想要快速比較好幾種風格：在最後一步可以把不同風格各存一組音效，用 DSP 遙控／顯示屏切換（切換只要 1 秒）。</p></div>`;
@@ -650,9 +654,10 @@
     });
     $('dwAmt').oninput = () => { $('dwAmtV').textContent = $('dwAmt').value + '%'; };
     $('dwAmt').onchange = () => { W.style.amt = +$('dwAmt').value; persist(); };
+    if ($('dwSoftXo')) $('dwSoftXo').onchange = () => { W.softXo = $('dwSoftXo').checked; persist(); };
     $('dwStyGo').onclick = async () => {
       $('dwStyGo').disabled = true;
-      try { const n = await applyStyle(W.style.id, W.style.amt, (t) => { $('dwStyMsg').textContent = t; }); $('dwStyMsg').textContent = `已套用「${STYLES[W.style.id].n}」✅（${n} 段 EQ）`; }
+      try { const n = await applyStyle(W.style.id, W.style.amt, (t) => { $('dwStyMsg').textContent = t; }); $('dwStyMsg').textContent = `已套用「${STYLES[W.style.id].n}」✅（${n} 段 EQ）${W.xoSoftOn ? '，分頻已改柔。建議到「校正結果」按一次「驗證」，確認超低音銜接' : ''}`; }
       finally { $('dwStyGo').disabled = false; }
     };
   }
@@ -687,7 +692,32 @@
         c.delay = Math.min(476, rb.delay + (sp ? Math.round(sp.rearExtraMs * 48 * amt / 100) : 0)); c.vol = Math.min(0, rb.vol + (sp ? sp.rearDb : 0)); await C().sendChan(i);
       }
     }
+    await applySoftXo(id, onMsg);
     C().save(); persist(); return n;
+  }
+  // 「柔鬆蓬」可選：超低音的低通、門板的高通改成 12 dB 貝塞爾（重疊多一點，低頻更蓬）；換風格或取消勾選時恢復原本的分頻
+  const xoTargets = () => styleChans().filter(({ c }) => {
+    const t = c.role.type;
+    if (t) return t === 'sub' || ((t === 'woof' || t === 'pass' || t === 'full') && c.xo.hf > 20 && c.xo.hf <= 200);
+    return (c.xo.lf < 20000 && c.xo.lf <= 250) || (c.xo.hf > 20 && c.xo.hf <= 200);
+  });
+  async function applySoftXo(id, onMsg) {
+    const want = id === 'soft' && W.softXo !== false;
+    if (want) {
+      W.xoBase = W.xoBase || {};
+      for (const { c, i } of xoTargets()) {
+        if (!W.xoBase[i]) W.xoBase[i] = { ...c.xo };
+        const isSub = c.role.type ? c.role.type === 'sub' : (c.xo.lf < 20000 && c.xo.lf <= 250);
+        const nx = { ...W.xoBase[i] };
+        if (isSub) { nx.lt = 1; nx.ls = 1; } else { nx.ht = 1; nx.hs = 1; }
+        if (JSON.stringify(nx) !== JSON.stringify(c.xo)) { c.xo = nx; if (onMsg) onMsg(`分頻改柔 CH${i + 1}…`); await C().sendXo(i); }
+      }
+      W.xoSoftOn = true;
+    } else if (W.xoBase) {
+      for (const [i, x] of Object.entries(W.xoBase)) { const c = S().ch[+i]; if (!c) continue; c.xo = { ...x }; if (onMsg) onMsg(`恢復分頻 CH${+i + 1}…`); await C().sendXo(+i); }
+      W.xoBase = null; W.xoSoftOn = false;
+    }
+    persist();
   }
 
   // ---------- 7. 盲聽微調 ----------
@@ -773,5 +803,5 @@
     if ($('dwOld')) { $('dwOld').onclick = () => PR.use(orig, true).then(() => A().toast('現在是：調音前')); $('dwNew').onclick = () => PR.use(W.savedSlot, true).then(() => A().toast('現在是：調音後')); }
   }
 
-  window.CapyDspWizard = { open, go, _W: () => W, makePlan, finalEq, styleCurve, STYLES, _MEAS: MEAS, applyStyle, setBaseFromCurrent, baseInfo, persist: () => persist() };
+  window.CapyDspWizard = { open, go, _W: () => W, applySoftXo, makePlan, finalEq, styleCurve, STYLES, _MEAS: MEAS, applyStyle, setBaseFromCurrent, baseInfo, persist: () => persist() };
 })();

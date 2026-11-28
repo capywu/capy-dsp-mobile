@@ -36,6 +36,19 @@ window.CAPY_PRESETS = [
     ], macro: {},
   },
   {
+    id: 'soft', name: '柔鬆蓬',
+    desc: '聲音更柔、更鬆、更蓬：100 Hz 以下和 200 Hz 寬寬地加厚（蓬、有肉），350 Hz 稍微收避免變糊；1.2 kHz 和 3 kHz 退一點讓人聲不逼人、不刺耳，8 kHz 以上收柔，14 kHz 保留一點空氣感。Q 值都用低的，聽起來放鬆自然。',
+    bands: [
+      { type: 'LSC', freq: 100, gain: 3.0, q: 0.70 },
+      { type: 'PK', freq: 200, gain: 2.0, q: 0.80 },
+      { type: 'PK', freq: 350, gain: -1.0, q: 1.50 },
+      { type: 'PK', freq: 1200, gain: -1.0, q: 1.00 },
+      { type: 'PK', freq: 3000, gain: -2.0, q: 1.00 },
+      { type: 'HSC', freq: 8000, gain: -2.0, q: 0.70 },
+      { type: 'HSC', freq: 14000, gain: 1.0, q: 0.70 },
+    ], macro: {},
+  },
+  {
     id: 'gothenburg', name: '哥德堡音樂廳・Volvo B&W 風',
     desc: '參考 Volvo × B&W 的「Concert Hall」模式：模擬坐在瑞典哥德堡音樂廳聽現場的空間感。音色偏溫暖，中低頻飽滿、高頻柔和；再加上早期反射和殘響（預設 1.8 秒，可調），聲音不再貼在喇叭上，而是在你前方展開。古典、爵士、人聲最明顯。',
     bands: [

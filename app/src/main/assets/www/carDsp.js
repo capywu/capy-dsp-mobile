@@ -378,20 +378,22 @@
     const WZ = window.CapyDspWizard; if (!WZ || !$('cdStyle')) return;
     const W = WZ._W(), cur = (W.style && W.styleOn) ? W.style : null, sel = W._pick || (cur ? cur.id : 'ref'), amt = W._amt ?? (cur ? cur.amt : 100);
     const base = WZ.baseInfo();
-    $('cdStyle').innerHTML = `<div class="stylechips">${Object.entries(WZ.STYLES).map(([k, st]) => `<button class="chip ${k === sel ? 'on' : ''} ${cur && cur.id === k ? 'cur' : ''}" data-k="${k}" title="${A().esc(st.d || '')}">${A().esc(({ ref: '車用參考', dynaudio: 'Dynaudio', bw: 'B&W', kef: 'KEF', gothenburg: '哥德堡音樂廳', vocal: '人聲飽滿', custom: 'Capy EQ 曲線' })[k] || st.n)}</button>`).join('')}</div>
+    $('cdStyle').innerHTML = `<div class="stylechips">${Object.entries(WZ.STYLES).map(([k, st]) => `<button class="chip ${k === sel ? 'on' : ''} ${cur && cur.id === k ? 'cur' : ''}" data-k="${k}" title="${A().esc(st.d || '')}">${A().esc(({ ref: '車用參考', dynaudio: 'Dynaudio', bw: 'B&W', kef: 'KEF', gothenburg: '哥德堡音樂廳', soft: '柔鬆蓬', vocal: '人聲飽滿', custom: 'Capy EQ 曲線' })[k] || st.n)}</button>`).join('')}</div>
+      ${sel === 'soft' ? `<label class="chk softxo"><input type="checkbox" id="cdSoftXo" ${W.softXo !== false ? 'checked' : ''}> 分頻也改柔（超低音、門板改 12 dB 貝塞爾，低頻更蓬；換別的風格自動恢復）</label>` : ''}
       <div class="mrow"><span class="note">強度</span><input type="range" id="cdAmt" min="0" max="150" step="10" value="${amt}" style="flex:1"><b id="cdAmtV">${amt}%</b></div>
       <button class="btn sm primary wide" id="cdStyGo" ${styleBusy ? 'disabled' : ''}>${styleBusy ? '送出中…' : '套用風格'}</button>
-      <p class="note" id="cdStyMsg">${cur ? `目前：${A().esc(WZ.STYLES[cur.id].n)} ${cur.amt}%` : '還沒套用風格'}<br>${base === 'calib' ? '✅ 基底：精靈的校正結果（換風格不會蓋掉校正）' : base === 'snapshot' ? '基底：第一次套風格前的 EQ' : '第一次套用時，會保留目前的 EQ 當基底'}</p>
+      <p class="note" id="cdStyMsg">${cur ? `目前：${A().esc(WZ.STYLES[cur.id].n)} ${cur.amt}%${W.xoSoftOn ? '（分頻已改柔）' : ''}` : '還沒套用風格'}<br>${base === 'calib' ? '✅ 基底：精靈的校正結果（換風格不會蓋掉校正）' : base === 'snapshot' ? '基底：第一次套風格前的 EQ' : '第一次套用時，會保留目前的 EQ 當基底'}</p>
       <button class="btn sm ghost wide" id="cdStySave">把這個聲音存到一組音效…</button>
       <details class="adv"><summary>進階</summary>
         <button class="btn sm ghost wide" id="cdBaseNow">把目前的 EQ 設為新的基底</button>
         <button class="btn sm ghost wide" id="cdFitHome">只把 Capy EQ 曲線直接寫入這個聲道（會覆蓋）</button></details>`;
     $('cdStyle').querySelectorAll('[data-k]').forEach(b => b.onclick = () => { W._pick = b.dataset.k; renderStyle(); });
+    if ($('cdSoftXo')) $('cdSoftXo').onchange = () => { W.softXo = $('cdSoftXo').checked; WZ.persist(); };
     $('cdAmt').oninput = () => { $('cdAmtV').textContent = $('cdAmt').value + '%'; W._amt = +$('cdAmt').value; };
     $('cdStyGo').onclick = async () => {
       if (!P.connected()) return A().toast('請先連線', true);
       await clearSolo(); styleBusy = true; renderStyle();
-      try { const id = W._pick || sel, a = W._amt ?? amt; const n = await WZ.applyStyle(id, a, (t) => { const el = $('cdStyMsg'); if (el) el.textContent = t; }); delete W._pick; delete W._amt; A().toast(`已套用「${WZ.STYLES[id].n}」${a}%（${n} 段 EQ）`); }
+      try { const id = W._pick || sel, a = W._amt ?? amt; const n = await WZ.applyStyle(id, a, (t) => { const el = $('cdStyMsg'); if (el) el.textContent = t; }); delete W._pick; delete W._amt; A().toast(`已套用「${WZ.STYLES[id].n}」${a}%（${n} 段 EQ）${W.xoSoftOn ? '，分頻已改柔。建議跑一次精靈的「驗證」確認超低音銜接' : ''}`); }
       finally { styleBusy = false; render(); }
     };
     $('cdStySave').onclick = () => { if (!P.connected()) return A().toast('請先連線', true); window.CapyDspPresets.open({ pick: true, default: S.slot, onPick: (n) => { const m = window.CapyDspPresets._meta(); if (cur && !(m[n] && m[n].name && !/^音效 \d$/.test(m[n].name))) m[n] = Object.assign(m[n] || {}, { name: WZ.STYLES[cur.id].n.split('・').pop().replace(/（.*?）/, '').slice(0, 12) }); return window.CapyDspPresets.saveTo(n, cur ? `風格：${WZ.STYLES[cur.id].n} ${cur.amt}%` : ''); } }); };
