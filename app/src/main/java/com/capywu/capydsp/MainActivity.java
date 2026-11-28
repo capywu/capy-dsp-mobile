@@ -1,0 +1,489 @@
+package com.capywu.capydsp;
+
+import android.Manifest;
+import android.annotation.SuppressLint;
+import android.app.Activity;
+import android.bluetooth.BluetoothAdapter;
+import android.bluetooth.BluetoothDevice;
+import android.bluetooth.BluetoothGatt;
+import android.bluetooth.BluetoothGattCallback;
+import android.bluetooth.BluetoothGattCharacteristic;
+import android.bluetooth.BluetoothGattDescriptor;
+import android.bluetooth.BluetoothGattService;
+import android.bluetooth.BluetoothManager;
+import android.bluetooth.BluetoothProfile;
+import android.bluetooth.le.BluetoothLeScanner;
+import android.bluetooth.le.ScanCallback;
+import android.bluetooth.le.ScanResult;
+import android.bluetooth.le.ScanSettings;
+import android.content.ContentValues;
+import android.content.Intent;
+import android.content.pm.PackageManager;
+import android.net.Uri;
+import android.os.Build;
+import android.os.Bundle;
+import android.os.Environment;
+import android.os.Handler;
+import android.os.Looper;
+import android.provider.MediaStore;
+import android.util.Base64;
+import android.view.WindowManager;
+import android.webkit.JavascriptInterface;
+import android.webkit.PermissionRequest;
+import android.webkit.ValueCallback;
+import android.webkit.WebChromeClient;
+import android.webkit.WebResourceRequest;
+import android.webkit.WebResourceResponse;
+import android.webkit.WebSettings;
+import android.webkit.WebView;
+import android.webkit.WebViewClient;
+import android.widget.Toast;
+
+import androidx.webkit.WebViewAssetLoader;
+
+import org.json.JSONArray;
+import org.json.JSONObject;
+
+import java.io.File;
+import java.io.FileOutputStream;
+import java.io.OutputStream;
+import java.nio.charset.StandardCharsets;
+import java.util.ArrayList;
+import java.util.HashMap;
+import java.util.LinkedHashMap;
+import java.util.List;
+import java.util.Map;
+import java.util.UUID;
+import java.util.concurrent.ExecutorService;
+import java.util.concurrent.Executors;
+import java.util.concurrent.Semaphore;
+import java.util.concurrent.TimeUnit;
+
+/**
+ * Capy DSP：把 Capy EQ 的車用 DSP 介面（網頁）放進 WebView，
+ * 再提供原生的藍牙（BLE）、麥克風權限和存檔給網頁使用。
+ * DSP 藍牙：服務 AE30，寫入 AE01（不需回應），通知 AE02。指令格式跟 USB 完全一樣。
+ */
+@SuppressLint("MissingPermission")
+public class MainActivity extends Activity {
+    private static final UUID SVC = UUID.fromString("0000ae30-0000-1000-8000-00805f9b34fb");
+    private static final UUID TX = UUID.fromString("0000ae01-0000-1000-8000-00805f9b34fb");
+    private static final UUID RX = UUID.fromString("0000ae02-0000-1000-8000-00805f9b34fb");
+    private static final UUID CCCD = UUID.fromString("00002902-0000-1000-8000-00805f9b34fb");
+    private static final int REQ_PERM = 1, REQ_AUDIO = 2, REQ_FILE = 3;
+
+    private WebView web;
+    private final Handler ui = new Handler(Looper.getMainLooper());
+    private PermissionRequest pendingAudio;
+    private ValueCallback<Uri[]> fileCb;
+
+    // ---------- 藍牙狀態 ----------
+    private BluetoothAdapter adapter;
+    private BluetoothLeScanner scanner;
+    private ScanCallback scanCb;
+    private final Map<String, JSONObject> found = new LinkedHashMap<>();
+    private BluetoothGatt gatt;
+    private BluetoothGattCharacteristic txChar, rxChar;
+    private volatile boolean ready = false, discovering = false;
+    private volatile int mtu = 23;
+    private final ExecutorService writer = Executors.newSingleThreadExecutor();
+    private final Semaphore writeDone = new Semaphore(0);
+    private final Map<String, Uri> saved = new HashMap<>();
+
+    @SuppressLint("SetJavaScriptEnabled")
+    @Override
+    protected void onCreate(Bundle b) {
+        super.onCreate(b);
+        getWindow().addFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON);
+        BluetoothManager bm = (BluetoothManager) getSystemService(BLUETOOTH_SERVICE);
+        adapter = bm != null ? bm.getAdapter() : null;
+
+        WebView.setWebContentsDebuggingEnabled(true);
+        web = new WebView(this);
+        web.setBackgroundColor(0xFF0D0F12);
+        WebSettings s = web.getSettings();
+        s.setJavaScriptEnabled(true);
+        s.setDomStorageEnabled(true);
+        s.setMediaPlaybackRequiresUserGesture(false);
+        s.setAllowFileAccess(false);
+        web.addJavascriptInterface(new BleBridge(), "AndroidBle");
+        web.addJavascriptInterface(new FilesBridge(), "AndroidFiles");
+
+        // 用 https 網址載入內建網頁（麥克風等功能需要安全的網址）
+        final WebViewAssetLoader loader = new WebViewAssetLoader.Builder()
+                .addPathHandler("/assets/", new WebViewAssetLoader.AssetsPathHandler(this)).build();
+        web.setWebViewClient(new WebViewClient() {
+            @Override
+            public WebResourceResponse shouldInterceptRequest(WebView v, WebResourceRequest req) {
+                return loader.shouldInterceptRequest(req.getUrl());
+            }
+        });
+        web.setWebChromeClient(new WebChromeClient() {
+            @Override
+            public void onPermissionRequest(final PermissionRequest request) {
+                ui.post(() -> {
+                    boolean audio = false;
+                    for (String r : request.getResources()) if (PermissionRequest.RESOURCE_AUDIO_CAPTURE.equals(r)) audio = true;
+                    if (!audio) { request.deny(); return; }
+                    if (checkSelfPermission(Manifest.permission.RECORD_AUDIO) == PackageManager.PERMISSION_GRANTED) {
+                        request.grant(new String[]{PermissionRequest.RESOURCE_AUDIO_CAPTURE});
+                    } else {
+                        pendingAudio = request;
+                        requestPermissions(new String[]{Manifest.permission.RECORD_AUDIO}, REQ_AUDIO);
+                    }
+                });
+            }
+
+            @Override
+            public boolean onShowFileChooser(WebView v, ValueCallback<Uri[]> cb, FileChooserParams p) {
+                if (fileCb != null) fileCb.onReceiveValue(null);
+                fileCb = cb;
+                Intent i = new Intent(Intent.ACTION_GET_CONTENT);
+                i.addCategory(Intent.CATEGORY_OPENABLE);
+                i.setType("*/*");
+                startActivityForResult(Intent.createChooser(i, "選擇設定檔"), REQ_FILE);
+                return true;
+            }
+        });
+        setContentView(web);
+        web.loadUrl("https://appassets.androidplatform.net/assets/www/index.html?mobile=1");
+        if (!hasBlePerms()) requestPermissions(perms(), REQ_PERM);
+    }
+
+    // ---------- 權限 ----------
+    private String[] perms() {
+        List<String> p = new ArrayList<>();
+        if (Build.VERSION.SDK_INT >= 31) {
+            p.add(Manifest.permission.BLUETOOTH_SCAN);
+            p.add(Manifest.permission.BLUETOOTH_CONNECT);
+        } else {
+            p.add(Manifest.permission.ACCESS_FINE_LOCATION);
+        }
+        if (Build.VERSION.SDK_INT < 29) p.add(Manifest.permission.WRITE_EXTERNAL_STORAGE);
+        p.add(Manifest.permission.RECORD_AUDIO);
+        return p.toArray(new String[0]);
+    }
+
+    private boolean hasBlePerms() {
+        if (Build.VERSION.SDK_INT >= 31) {
+            return checkSelfPermission(Manifest.permission.BLUETOOTH_SCAN) == PackageManager.PERMISSION_GRANTED
+                    && checkSelfPermission(Manifest.permission.BLUETOOTH_CONNECT) == PackageManager.PERMISSION_GRANTED;
+        }
+        return checkSelfPermission(Manifest.permission.ACCESS_FINE_LOCATION) == PackageManager.PERMISSION_GRANTED;
+    }
+
+    @Override
+    public void onRequestPermissionsResult(int code, String[] p, int[] res) {
+        super.onRequestPermissionsResult(code, p, res);
+        if (code == REQ_AUDIO && pendingAudio != null) {
+            if (res.length > 0 && res[0] == PackageManager.PERMISSION_GRANTED) pendingAudio.grant(new String[]{PermissionRequest.RESOURCE_AUDIO_CAPTURE});
+            else pendingAudio.deny();
+            pendingAudio = null;
+        }
+    }
+
+    @Override
+    protected void onActivityResult(int code, int result, Intent data) {
+        super.onActivityResult(code, result, data);
+        if (code == REQ_FILE && fileCb != null) {
+            Uri u = (result == RESULT_OK && data != null) ? data.getData() : null;
+            fileCb.onReceiveValue(u != null ? new Uri[]{u} : null);
+            fileCb = null;
+        }
+    }
+
+    @Override
+    public void onBackPressed() {
+        web.evaluateJavascript("(window.__back && window.__back()) ? 1 : 0", v -> {
+            if (!"1".equals(v)) MainActivity.super.onBackPressed();
+        });
+    }
+
+    @Override
+    protected void onDestroy() {
+        closeGatt();
+        writer.shutdownNow();
+        super.onDestroy();
+    }
+
+    // ---------- 呼叫網頁 ----------
+    private void js(final String code) {
+        ui.post(() -> web.evaluateJavascript(code, null));
+    }
+
+    private void state(String st, String msg) {
+        js("window.__ble && window.__ble.onState && window.__ble.onState(" + JSONObject.quote(st) + "," + JSONObject.quote(msg == null ? "" : msg) + ")");
+    }
+
+    private static String hex(byte[] b) {
+        StringBuilder sb = new StringBuilder(b.length * 3);
+        for (int i = 0; i < b.length; i++) {
+            if (i > 0) sb.append(' ');
+            sb.append(String.format("%02x", b[i] & 0xff));
+        }
+        return sb.toString();
+    }
+
+    private static byte[] unhex(String s) {
+        String[] parts = s.trim().split("\\s+");
+        byte[] out = new byte[parts.length];
+        for (int i = 0; i < parts.length; i++) out[i] = (byte) Integer.parseInt(parts[i], 16);
+        return out;
+    }
+
+    private void closeGatt() {
+        ready = false;
+        discovering = false;
+        if (gatt != null) {
+            try { gatt.disconnect(); } catch (Exception ignored) { }
+            try { gatt.close(); } catch (Exception ignored) { }
+            gatt = null;
+        }
+        txChar = null;
+        rxChar = null;
+    }
+
+    // ---------- 藍牙連線 ----------
+    private final BluetoothGattCallback gattCb = new BluetoothGattCallback() {
+        @Override
+        public void onConnectionStateChange(BluetoothGatt g, int status, int newState) {
+            if (newState == BluetoothProfile.STATE_CONNECTED && status == BluetoothGatt.GATT_SUCCESS) {
+                discovering = false;
+                if (!g.requestMtu(247)) discover(g);
+                // 有些手機不會回報 MTU 結果：1.5 秒後直接找服務
+                ui.postDelayed(() -> { if (gatt == g && !discovering && !ready) discover(g); }, 1500);
+            } else if (newState == BluetoothProfile.STATE_DISCONNECTED) {
+                boolean was = ready;
+                closeGatt();
+                state(was ? "disconnected" : "error", was ? "" : "連不上 DSP（代碼 " + status + "）");
+            }
+        }
+
+        @Override
+        public void onMtuChanged(BluetoothGatt g, int m, int status) {
+            if (status == BluetoothGatt.GATT_SUCCESS) mtu = m;
+            discover(g);
+        }
+
+        @Override
+        public void onServicesDiscovered(BluetoothGatt g, int status) {
+            BluetoothGattService s = g.getService(SVC);
+            if (s == null) { state("error", "這個藍牙裝置不是 DSP（找不到 AE30 服務）"); g.disconnect(); return; }
+            txChar = s.getCharacteristic(TX);
+            rxChar = s.getCharacteristic(RX);
+            if (txChar == null || rxChar == null) { state("error", "DSP 的藍牙通道不完整"); g.disconnect(); return; }
+            g.setCharacteristicNotification(rxChar, true);
+            BluetoothGattDescriptor d = rxChar.getDescriptor(CCCD);
+            if (d == null) { ready = true; state("ready", ""); return; }
+            boolean ok;
+            if (Build.VERSION.SDK_INT >= 33) {
+                ok = g.writeDescriptor(d, BluetoothGattDescriptor.ENABLE_NOTIFICATION_VALUE) == BluetoothGatt.GATT_SUCCESS;
+            } else {
+                d.setValue(BluetoothGattDescriptor.ENABLE_NOTIFICATION_VALUE);
+                ok = g.writeDescriptor(d);
+            }
+            if (!ok) { ready = true; state("ready", ""); }
+        }
+
+        @Override
+        public void onDescriptorWrite(BluetoothGatt g, BluetoothGattDescriptor d, int status) {
+            ready = true;
+            state("ready", "");
+        }
+
+        @Override
+        public void onCharacteristicWrite(BluetoothGatt g, BluetoothGattCharacteristic c, int status) {
+            writeDone.release();
+        }
+
+        // Android 13 以上
+        @Override
+        public void onCharacteristicChanged(BluetoothGatt g, BluetoothGattCharacteristic c, byte[] value) {
+            if (RX.equals(c.getUuid())) js("window.__ble && window.__ble.onData && window.__ble.onData('" + hex(value) + "')");
+        }
+
+        // Android 12 以下
+        @Override
+        @SuppressWarnings("deprecation")
+        public void onCharacteristicChanged(BluetoothGatt g, BluetoothGattCharacteristic c) {
+            if (Build.VERSION.SDK_INT >= 33) return;
+            byte[] v = c.getValue();
+            if (v != null && RX.equals(c.getUuid())) js("window.__ble && window.__ble.onData && window.__ble.onData('" + hex(v) + "')");
+        }
+    };
+
+    private void discover(BluetoothGatt g) {
+        if (discovering) return;
+        discovering = true;
+        g.discoverServices();
+    }
+
+    @SuppressWarnings("deprecation")
+    private void writeChunk(byte[] chunk) throws InterruptedException {
+        BluetoothGatt g = gatt;
+        BluetoothGattCharacteristic c = txChar;
+        if (g == null || c == null) return;
+        writeDone.drainPermits();
+        for (int tries = 0; tries < 20; tries++) {
+            boolean ok;
+            if (Build.VERSION.SDK_INT >= 33) {
+                ok = g.writeCharacteristic(c, chunk, BluetoothGattCharacteristic.WRITE_TYPE_NO_RESPONSE) == BluetoothGatt.GATT_SUCCESS;
+            } else {
+                c.setWriteType(BluetoothGattCharacteristic.WRITE_TYPE_NO_RESPONSE);
+                c.setValue(chunk);
+                ok = g.writeCharacteristic(c);
+            }
+            if (ok) { writeDone.tryAcquire(300, TimeUnit.MILLISECONDS); return; }
+            Thread.sleep(15); // 藍牙忙碌中，稍等再送
+        }
+    }
+
+    public class BleBridge {
+        @JavascriptInterface
+        public boolean ready() { return hasBlePerms(); }
+
+        @JavascriptInterface
+        public void requestPermissions() { ui.post(() -> MainActivity.this.requestPermissions(perms(), REQ_PERM)); }
+
+        @JavascriptInterface
+        public boolean enabled() { return adapter != null && adapter.isEnabled(); }
+
+        @JavascriptInterface
+        public void startScan() {
+            ui.post(() -> {
+                if (adapter == null || !adapter.isEnabled()) {
+                    Toast.makeText(MainActivity.this, "請先打開手機的藍牙", Toast.LENGTH_LONG).show();
+                    try { startActivity(new Intent(BluetoothAdapter.ACTION_REQUEST_ENABLE)); } catch (Exception ignored) { }
+                    return;
+                }
+                stopScan();
+                found.clear();
+                scanner = adapter.getBluetoothLeScanner();
+                if (scanner == null) return;
+                scanCb = new ScanCallback() {
+                    @Override
+                    public void onScanResult(int type, ScanResult r) {
+                        try {
+                            BluetoothDevice d = r.getDevice();
+                            String name = r.getScanRecord() != null ? r.getScanRecord().getDeviceName() : null;
+                            if (name == null) { try { name = d.getName(); } catch (SecurityException ignored) { } }
+                            JSONObject o = new JSONObject();
+                            o.put("address", d.getAddress());
+                            o.put("name", name == null ? "" : name);
+                            o.put("rssi", r.getRssi());
+                            boolean isNew = !found.containsKey(d.getAddress());
+                            found.put(d.getAddress(), o);
+                            if (isNew) pushScan();
+                        } catch (Exception ignored) { }
+                    }
+                };
+                ScanSettings st = new ScanSettings.Builder().setScanMode(ScanSettings.SCAN_MODE_LOW_LATENCY).build();
+                scanner.startScan(null, st, scanCb);
+                ui.postDelayed(this::stopScan, 20000);
+            });
+        }
+
+        private void pushScan() {
+            JSONArray a = new JSONArray();
+            for (JSONObject o : found.values()) a.put(o);
+            js("window.__ble && window.__ble.onScan && window.__ble.onScan(" + JSONObject.quote(a.toString()) + ")");
+        }
+
+        @JavascriptInterface
+        public void stopScan() {
+            ui.post(() -> {
+                if (scanner != null && scanCb != null) { try { scanner.stopScan(scanCb); } catch (Exception ignored) { } }
+                scanCb = null;
+            });
+        }
+
+        @JavascriptInterface
+        public void connect(final String address) {
+            ui.post(() -> {
+                stopScan();
+                closeGatt();
+                if (adapter == null || !adapter.isEnabled()) { state("error", "手機的藍牙沒有打開"); return; }
+                try {
+                    BluetoothDevice d = adapter.getRemoteDevice(address);
+                    mtu = 23;
+                    gatt = d.connectGatt(MainActivity.this, false, gattCb, BluetoothDevice.TRANSPORT_LE);
+                } catch (Exception e) {
+                    state("error", "藍牙連線失敗：" + e.getMessage());
+                }
+            });
+        }
+
+        // 寫入：依 MTU 分段（每段最多 MTU−3 bytes），一段一段送
+        @JavascriptInterface
+        public boolean write(String hexStr) {
+            if (!ready || gatt == null) return false;
+            final byte[] data;
+            try { data = unhex(hexStr); } catch (Exception e) { return false; }
+            writer.execute(() -> {
+                int size = Math.max(20, Math.min(244, mtu - 3));
+                try {
+                    for (int o = 0; o < data.length; o += size) {
+                        int n = Math.min(size, data.length - o);
+                        byte[] chunk = new byte[n];
+                        System.arraycopy(data, o, chunk, 0, n);
+                        writeChunk(chunk);
+                    }
+                } catch (InterruptedException ignored) { }
+            });
+            return true;
+        }
+
+        @JavascriptInterface
+        public void disconnect() { ui.post(MainActivity.this::closeGatt); }
+    }
+
+    // ---------- 存檔：手機的「下載／CapyDSP」資料夾 ----------
+    public class FilesBridge {
+        @JavascriptInterface
+        public String saveText(String name, String text) { return save(name, text.getBytes(StandardCharsets.UTF_8)); }
+
+        @JavascriptInterface
+        public String saveBase64(String name, String b64) { return save(name, Base64.decode(b64, Base64.DEFAULT)); }
+
+        private String save(String name, byte[] bytes) {
+            try {
+                String mime = name.endsWith(".json") ? "application/json" : "application/octet-stream";
+                if (Build.VERSION.SDK_INT >= 29) {
+                    ContentValues v = new ContentValues();
+                    v.put(MediaStore.MediaColumns.DISPLAY_NAME, name);
+                    v.put(MediaStore.MediaColumns.MIME_TYPE, mime);
+                    v.put(MediaStore.MediaColumns.RELATIVE_PATH, Environment.DIRECTORY_DOWNLOADS + "/CapyDSP");
+                    Uri uri = getContentResolver().insert(MediaStore.Downloads.EXTERNAL_CONTENT_URI, v);
+                    if (uri == null) throw new Exception("無法建立檔案");
+                    try (OutputStream o = getContentResolver().openOutputStream(uri)) {
+                        if (o == null) throw new Exception("無法寫入檔案");
+                        o.write(bytes);
+                    }
+                    String p = "下載/CapyDSP/" + name;
+                    saved.put(p, uri);
+                    return p;
+                }
+                File dir = new File(Environment.getExternalStoragePublicDirectory(Environment.DIRECTORY_DOWNLOADS), "CapyDSP");
+                if (!dir.exists() && !dir.mkdirs()) dir = getExternalFilesDir(null);
+                File f = new File(dir, name);
+                try (FileOutputStream o = new FileOutputStream(f)) { o.write(bytes); }
+                return f.getAbsolutePath();
+            } catch (Exception e) {
+                return "儲存失敗：" + e.getMessage();
+            }
+        }
+
+        @JavascriptInterface
+        public void share(String path) {
+            final Uri u = saved.get(path);
+            if (u == null) return;
+            ui.post(() -> {
+                Intent i = new Intent(Intent.ACTION_SEND);
+                i.setType("*/*");
+                i.putExtra(Intent.EXTRA_STREAM, u);
+                i.addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION);
+                startActivity(Intent.createChooser(i, "分享檔案"));
+            });
+        }
+    }
+}

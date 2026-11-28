@@ -1,0 +1,126 @@
+<!DOCTYPE html>
+<html lang="zh-Hant">
+<head>
+<meta charset="UTF-8">
+<meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+<meta http-equiv="Content-Security-Policy" content="default-src 'self'; media-src 'self' blob: file:; img-src 'self' data:; style-src 'self' 'unsafe-inline'">
+<title>Capy EQ</title>
+<link rel="stylesheet" href="style.css">
+</head>
+<body>
+<header class="top">
+  <div class="brand"><span class="logo">◖◗</span> Capy EQ <span class="ver" id="ver">V1.3.2</span></div>
+  <div class="status" id="apoStatus"><span class="dot"></span><span class="txt">偵測 Equalizer APO…</span></div>
+  <button class="btn sm" id="wizBtn">🧭 調音精靈</button>
+  <button class="btn sm" id="carBtn">🚗 車用調音</button>
+  <button class="btn sm" id="dspBtn">🔌 車用 DSP</button>
+  <div class="spacer"></div>
+  <span class="msg" id="toast"></span>
+  <button class="comp" id="compChip" hidden title="點我看說明">🔊 請把 WiiM 音量開大 <b>0 dB</b></button>
+  <label class="switch" title="開關整個系統 EQ"><input type="checkbox" id="masterOn" checked><span class="sl"></span><b>系統 EQ</b></label>
+  <button class="btn ghost" id="abBtn" title="空白鍵：切換原音（音量相同，只比較音色）">A/B 等音量比較</button>
+  <label class="chk"><input type="checkbox" id="autoApply" checked> 調整即時套用</label>
+  <button class="btn primary" id="applyBtn">套用到電腦</button>
+</header>
+
+<main>
+  <aside class="left panel">
+    <h3>聲音風格</h3>
+    <div id="presetList" class="preset-list"></div>
+    <h3 class="mt">我的設定</h3>
+    <div id="userList" class="preset-list"></div>
+    <button class="btn wide" id="savePreset">＋ 儲存目前設定</button>
+    <div class="desc" id="presetDesc"></div>
+  </aside>
+
+  <section class="center">
+    <div class="graph-wrap panel">
+      <canvas id="graph"></canvas>
+      <div class="graph-tip">拖曳圓點調整頻率與增益・滾輪調整 Q 值（寬窄）・雙擊空白處新增・右鍵刪除</div>
+    </div>
+    <div class="panel bands">
+      <div class="bands-head">
+        <h3>參數等化器（PEQ）</h3>
+        <div class="spacer"></div>
+        <button class="btn sm" id="addBand">＋ 新增頻段</button>
+        <button class="btn sm ghost" id="clearBands">全部清除</button>
+      </div>
+      <table id="bandTable">
+        <thead><tr><th></th><th>#</th><th>類型</th><th>聲道</th><th>頻率 Hz</th><th>增益 dB</th><th>Q 值</th><th></th></tr></thead>
+        <tbody></tbody>
+      </table>
+    </div>
+  </section>
+
+  <aside class="right panel">
+    <h3>空間模式</h3>
+    <div class="seg"><button id="spOff">關閉</button><button id="spHall">哥德堡音樂廳</button></div>
+    <div id="spaceCtl">
+      <div class="macro"><div class="row"><span>殘響強度</span><b id="spAmtV">45%</b></div>
+        <div class="hint">越大越像坐在大廳中後段</div><input type="range" id="spAmt" min="0" max="100" step="5" value="45"></div>
+      <div class="macro"><div class="row"><span>殘響長度</span><b id="spDecayV">1.8 秒</b></div>
+        <div class="hint">短＝室內樂廳，長＝大型交響樂廳</div><input type="range" id="spDecay" min="1.2" max="2.6" step="0.1" value="1.8"></div>
+    </div>
+
+    <h3 class="mt">快速調音</h3>
+    <div id="macros"></div>
+    <button class="btn sm ghost wide" id="resetMacros">滑桿歸零</button>
+
+    <h3 class="mt">聲道校正</h3>
+    <div class="chan">
+      <div class="note" id="chSum"></div>
+      <div class="cgrid">
+        <span></span><b>延遲 ms</b><b>音量 dB</b>
+        <span>左</span><input type="number" id="chDL" min="0" max="20" step="0.05"><input type="number" id="chGL" min="-12" max="6" step="0.5">
+        <span>右</span><input type="number" id="chDR" min="0" max="20" step="0.05"><input type="number" id="chGR" min="-12" max="6" step="0.5">
+      </div>
+      <button class="btn sm ghost wide" id="chReset">左右歸零</button>
+    </div>
+
+    <h3 class="mt">防破音</h3>
+    <div class="preamp">
+      <div class="row"><span>前級增益</span><b id="preampVal">0.0 dB</b></div>
+      <div class="seg"><button id="pm-full">完整保護</button><button id="pm-half">一般</button><button id="pm-off">關閉</button></div>
+      <div class="note" id="preampNote">有加強的頻段時，會自動把整體音量降低同樣的量，避免數位削波（破音）。</div>
+    </div>
+
+    <h3 class="mt">匯入 / 匯出</h3>
+    <div class="io">
+      <button class="btn sm" id="exportApo">匯出 Equalizer APO 檔</button>
+      <button class="btn sm" id="copyTable">複製 WiiM / Eversolo 輸入表</button>
+      <button class="btn sm ghost" id="importApo">匯入 APO / AutoEQ 檔</button>
+    </div>
+  </aside>
+</main>
+
+<footer class="player panel">
+  <button class="btn sm" id="openMusic">♪ 開啟音樂檔試聽</button>
+  <button class="btn round" id="playBtn" disabled>▶</button>
+  <div class="track" id="trackName">尚未載入（也可以直接把檔案拖進視窗）</div>
+  <input type="range" id="seek" min="0" max="1000" value="0" disabled>
+  <span class="time" id="timeTxt">0:00 / 0:00</span>
+  <label class="chk" title="在曲線上顯示音樂的頻譜"><input type="checkbox" id="showSpec" checked> 頻譜</label>
+  <span class="pnote" id="playNote">試聽會用目前的 EQ 播放</span>
+  <input type="file" id="fileInput" accept="audio/*,.flac,.wav,.mp3,.m4a,.aac,.ogg,.opus" hidden>
+  <input type="file" id="importInput" accept=".txt" hidden>
+</footer>
+
+<div class="modal" id="modal" hidden><div class="box"><h3 id="mTitle"></h3><div id="mBody"></div><div class="mbtns" id="mBtns"></div></div></div>
+
+<script src="dsp.js"></script>
+<script src="space.js"></script>
+<script src="presets.js"></script>
+<script src="app.js"></script>
+<script src="measure.js"></script>
+<script src="wizard.js"></script>
+<script src="car.js"></script>
+<script src="dspProto.js"></script>
+<script src="carDsp.js"></script>
+<script src="dspPresets.js"></script>
+<script src="dspMeasure.js"></script>
+<script src="dspWizard.js"></script>
+<script src="btProbe.js"></script>
+<script src="mobile.js"></script>
+<script src="dspDiag.js"></script>
+</body>
+</html>

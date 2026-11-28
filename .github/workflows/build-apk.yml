@@ -1,0 +1,35 @@
+name: Build APK
+on:
+  push:
+    branches: [main]
+  workflow_dispatch:
+permissions:
+  contents: write
+jobs:
+  build:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: '17'
+      - uses: gradle/actions/setup-gradle@v4
+        with:
+          gradle-version: '8.7'
+      - name: Build
+        run: gradle assembleDebug --no-daemon
+      - name: Rename APK
+        run: cp app/build/outputs/apk/debug/app-debug.apk CapyDSP.apk
+      - uses: actions/upload-artifact@v4
+        with:
+          name: CapyDSP-apk
+          path: CapyDSP.apk
+      - name: Publish release
+        uses: softprops/action-gh-release@v2
+        with:
+          tag_name: latest
+          name: Capy DSP 最新版
+          body: 下載 CapyDSP.apk 安裝到 Android 手機（需允許「安裝不明來源的應用程式」）。第一次開啟請允許「附近的裝置」和「麥克風」權限。
+          files: CapyDSP.apk
+          make_latest: true
