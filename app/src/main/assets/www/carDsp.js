@@ -206,7 +206,7 @@
           <div class="spacer"></div>
           <button class="btn sm primary" id="cdWiz">🧭 DSP 調音精靈</button>
           <button class="btn sm" id="cdSave">💾 儲存到 DSP</button>
-          <button class="btn sm ghost" id="cdBt" title="確認 DSP 的藍牙能不能調音（手機版準備）">📶 藍牙探測</button><button class="btn sm ghost" id="cdDiag">🧪 診斷</button>
+          <button class="btn sm ghost" id="cdOther" title="讓 Capy 支援其他品牌的 DSP（例如 JBL）">🔍 其他品牌 DSP</button><button class="btn sm ghost" id="cdBt" title="確認 DSP 的藍牙能不能調音（手機版準備）">📶 藍牙探測</button><button class="btn sm ghost" id="cdDiag">🧪 診斷</button>
           <button class="btn sm ghost" id="cdLogBtn">紀錄</button>
           <button class="btn sm ghost" id="cdClose">關閉 ✕</button></div>
         <div class="solobar" id="cdSolo" hidden></div>
@@ -243,6 +243,7 @@
       $('cdRead').onclick = async () => { if (!P.connected()) return A().toast('請先連線', true); await readAll(); A().toast('已重新讀取'); };
       $('cdWiz').onclick = () => window.CapyDspWizard && window.CapyDspWizard.open();
       $('cdDiag').onclick = () => window.CapyDiag && window.CapyDiag.open();
+      $('cdOther').onclick = () => window.CapyOtherDsp && window.CapyOtherDsp.open();
       $('cdBt').onclick = async () => { if (P.connected()) { await clearSolo(); await P.disconnect(); updStatus(); } window.CapyBtProbe && window.CapyBtProbe.open(); };
       $('cdSave').onclick = () => saveDialog();
       $('cdLive').onchange = () => { S.live = $('cdLive').checked; save(); };
@@ -367,7 +368,9 @@
   function renderSys() {
     const s = S.sys || { input: 0, master: -10 };
     $('cdSys').innerHTML = `<div class="chg"><span>輸入源</span><select id="syIn">${INPUTS.map((t, i) => `<option value="${i}" ${i === s.input ? 'selected' : ''}>${t}</option>`).join('')}${s.input > 1 ? `<option value="${s.input}" selected>其他（${s.input}）</option>` : ''}</select>
-      <span>總音量</span><div class="mrow"><input type="range" id="syVol" min="-40" max="0" step="1" value="${s.master}"><b id="syVolV">${s.master} dB</b></div></div>`;
+      <span>總音量</span><div class="mrow"><input type="range" id="syVol" min="-40" max="0" step="1" value="${s.master}"><b id="syVolV">${s.master} dB</b></div></div>
+      <button class="btn sm ghost wide" id="cdMixT">🎛 檢測：混音能不能相減（環繞感）${S.mixNeg ? ' ✅' : ''}</button>`;
+    $('cdMixT').onclick = () => window.CapyMixTest && window.CapyMixTest.open();
     $('syVol').oninput = () => { $('syVolV').textContent = $('syVol').value + ' dB'; };
     const send = async () => { S.sys = Object.assign(S.sys || { hex: null }, { input: +$('syIn').value, master: +$('syVol').value }); save(); if (P.connected()) await P.writeSys(S.sys.hex, S.sys.input, S.sys.master); };
     $('syIn').onchange = send; $('syVol').onchange = send;
